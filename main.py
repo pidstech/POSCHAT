@@ -19,6 +19,7 @@ import webview
 
 import adaptive_engine
 import api
+import app_core
 import attachments
 import connectors
 import documents
@@ -32,6 +33,7 @@ import telemetry
 import ui_events
 import updates
 from adaptive_api import AdaptiveApi
+from app_core import ConfigMixin
 from browser_api import BrowserApi
 from code_agent import CodeAgentApi
 from code_api import CodeApi
@@ -164,7 +166,7 @@ def _installed_package_licenses():
     return sorted(items, key=lambda x: x["name"].lower())
 
 
-class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi):
+class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi, ConfigMixin):
     """JS에서 호출하는 API. 밑줄로 시작하는 이름은 JS에 노출되지 않는다. '연결·도구' 창의 API는 WorkspaceApi,
     브라우저는 BrowserApi(1.13), 논문은 PaperApi(1.14), 코드 편집기는 CodeApi(1.15),
     Code 에이전트는 CodeAgentApi(1.16), 실험 기록은 LabApi(1.16), AI 실행 정책·로컬 AI는 AdaptiveApi(1.17),
@@ -255,10 +257,6 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         if changed:
             storage.save_config(self._config)
 
-    def _mode(self):
-        mode = self._config.get("api_mode", api.DEFAULT_MODE)
-        return mode if mode in api.MODES else api.DEFAULT_MODE
-
     def _on_credit(self, info):
         self._credit = info
         self._push({"type": "credit", "credit": info})
@@ -290,33 +288,6 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
     def _workspace(self):
         ws = self._config.get("workspace", "")
         return ws if ws and os.path.isdir(ws) else ""
-
-    def _api_key(self):
-        """지금 API 방식이 쓰는 키. 일반 AI 모델(Claude)이면 Claude(Anthropic) 키, 일반 AI 모델(GPT)이면 OpenAI 키,
-        아니면(기본) POSTECH GenAI 키. 대화·에이전트·PO노트 노트 만들기·요약·평가 같은 모델 호출은 모두 이 키를 쓴다."""
-        mode = self._mode()
-        if mode == api.ANTHROPIC_MODE:
-            return self._anthropic_key()
-        if mode == api.OPENAI_MODE:
-            return self._openai_key()
-        return self._postech_key()
-
-    def _postech_key(self):
-        """POSTECH GenAI 키. 크레딧 확인과 PO노트의 서버 음성 인식은 API 방식과 관계없이 이 키를 쓴다."""
-        return self._config.get("api_key") or os.environ.get("POSTECH_GENAI_API_KEY", "")
-
-    def _anthropic_key(self):
-        return self._config.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY", "")
-
-    def _openai_key(self):
-        return self._config.get("openai_api_key") or os.environ.get("OPENAI_API_KEY", "")
-
-    def _missing_key_error(self):
-        if self._mode() == api.ANTHROPIC_MODE:
-            return "Claude API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (Claude)'에서 키를 입력하세요."
-        if self._mode() == api.OPENAI_MODE:
-            return "OpenAI API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (GPT)'에서 키를 입력하세요."
-        return "API 키가 없습니다. 설정에서 입력하세요."
 
     def _add(self, thread_id, role, content, **extra):
         with self._lock:
@@ -424,28 +395,6 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             thread["model"] = "auto" if adaptive_engine.active(self._config) else self._default_model()
             storage.save_thread(thread)
             return thread
-
-    def _models(self, mode):
-        """mode에서 고를 수 있는 (모델 ID, 이름). OpenAI 호환 API는 서버에서 받아 둔 목록을 먼저 쓴다."""
-        if mode == "responses":
-            return RESPONSES_MODELS
-        if mode == api.ANTHROPIC_MODE:
-            server = [m for m in self._config.get("anthropic_server_models") or [] if isinstance(m, str) and m]
-            return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)
-        if mode == api.OPENAI_MODE:
-            server = [m for m in self._config.get("openai_server_models") or [] if isinstance(m, str) and m]
-            return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)
-        server = [m for m in self._config.get("server_models") or [] if isinstance(m, str) and m]
-        return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)
-
-    def _model_ids(self, mode):
-        return {model_id for model_id, _ in self._models(mode)}
-
-    def _default_model(self):
-        mode = self._mode()
-        allowed = self._models(mode)
-        configured = api.normalize_model(self._config.get(api.model_config_key(mode)) or api.default_model(mode))
-        return configured if configured in {model_id for model_id, _ in allowed} else allowed[0][0]
 
     def rename_thread(self, thread_id, title):
         title = (title or "").strip()
@@ -1565,24 +1514,12 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                              outcome=outcome, steps=agent.steps, tools=len(agent.tools_run), routed=engine is not None)
             self._sync_schedule(20)  # 대화가 끝나면 잠시 뒤 동기화(켰을 때만)
 
-    def _thread_api_settings(self, thread):
-        settings = ApiSettings.from_config(self._config)
-        model = thread.get("model")
-        allowed = self._models(settings.mode)
-        if model in {model_id for model_id, _ in allowed}:
-            settings.model = model
-        elif settings.model not in {model_id for model_id, _ in allowed}:
-            settings.model = allowed[0][0]
-        return settings
-
     def _confirm(self, thread_id, kind, title, detail, alive, session_allow=None):
         """kind: edit(파일 수정)·run(명령·외부 도구)·write(커넥터 쓰기)는 설정으로 자동 허용할 수 있고,
         send(전송)·destructive(삭제)·exec(코드 실행)·site(브라우저 에이전트의 사이트 승인)는 설정과 관계없이 매번 묻는다."""
         session_allow = self._session_allow if session_allow is None else session_allow
-        permission = self._config.get("permission", "ask")
         always_ask = kind in connectors.ALWAYS_ASK
-        if not always_ask and (permission == "auto_all" or (permission == "auto_edit" and kind == "edit")
-                               or kind in session_allow):
+        if app_core.auto_allowed(self._config, kind, session_allow):
             return True
         if not alive():
             return False
