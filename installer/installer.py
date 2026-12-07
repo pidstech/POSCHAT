@@ -26,6 +26,7 @@ from tkinter import filedialog, messagebox, ttk
 # 소스에서 실행할 때는 저장소 최상위의 version.py를 찾는다(빌드한 exe에는 함께 묶인다).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from version import APP_VERSION  # noqa: E402
+import win_path  # noqa: E402  2.4: 터미널 명령(poschat.exe)을 위해 설치 폴더를 사용자 PATH에
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import appfiles  # noqa: E402
@@ -153,7 +154,7 @@ def create_shortcuts(target, desktop, timeout=30):
     return list(created), list(failed)
 
 
-def register_uninstall(dest, size_kb, shortcuts):
+def register_uninstall(dest, size_kb, shortcuts, cli_path=True):
     exe = dest / APP_EXE
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as k:
         winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
@@ -167,6 +168,7 @@ def register_uninstall(dest, size_kb, shortcuts):
         winreg.SetValueEx(k, "NoModify", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "Shortcuts", 0, winreg.REG_MULTI_SZ, shortcuts)  # 제거할 때 지울 바로가기
+        winreg.SetValueEx(k, "CliPath", 0, winreg.REG_DWORD, 1 if cli_path else 0)  # 2.4: 업데이트 때 같은 선택을 따른다
 
 
 def wait_app_closed(timeout=APP_CLOSE_WAIT):
@@ -198,7 +200,7 @@ def check_installed(root, timeout=120):
         Path(out).unlink(missing_ok=True)
 
 
-def install(dest, desktop, progress):
+def install(dest, desktop, progress, cli_path=True):
     """새 파일을 설치 폴더 안의 임시 폴더에 다 푼 뒤 이전 파일과 바꾼다(appfiles). 사용자 데이터(%APPDATA%\\PostechChat)는 건드리지 않는다.
 
     바꾸다 실패하면 이전 버전을 되돌려 두므로, 설치가 중간에 멈춰도 앱이 열리지 않는 상태가 되지 않는다.
@@ -220,9 +222,27 @@ def install(dest, desktop, progress):
     progress(93, "바로가기 만드는 중...")
     shortcuts, failed = create_shortcuts(dest / APP_EXE, desktop)
     progress(97, "등록하는 중...")
-    register_uninstall(dest, total // 1024, shortcuts)
+    register_uninstall(dest, total // 1024, shortcuts, cli_path)
+    set_cli_path(dest, cli_path)
     progress(100, "완료")
     return failed
+
+
+def set_cli_path(dest, enabled):
+    """2.4: 설치 폴더(poschat.exe가 있는 곳)를 사용자 PATH에 넣거나 뺀다. 실패해도 설치는 끝낸다(터미널 명령은 편의 기능)."""
+    try:
+        (win_path.add if enabled else win_path.remove)(str(Path(dest)))
+    except OSError:
+        pass
+
+
+def had_cli_path():
+    """이전 설치가 터미널 명령(PATH)을 켰는지. 기록이 없으면(새 설치·2.3 이하) True."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as k:
+            return bool(winreg.QueryValueEx(k, "CliPath")[0])
+    except OSError:
+        return True
 
 
 def had_desktop_shortcut():
@@ -281,7 +301,10 @@ class InstallerUI:
         ttk.Button(row, text="찾아보기...", command=self.browse).pack(side=tk.LEFT, padx=(6, 0))
         self.desktop = tk.BooleanVar(value=had_desktop_shortcut() if update else True)
         self.launch = tk.BooleanVar(value=True)
+        self.cli_path = tk.BooleanVar(value=had_cli_path())
         ttk.Checkbutton(self.body, text="바탕화면에 바로가기 만들기", variable=self.desktop).pack(anchor="w", pady=2)
+        ttk.Checkbutton(self.body, text="터미널에서 poschat 명령 쓰기 (사용자 PATH에 설치 폴더 추가)",
+                        variable=self.cli_path).pack(anchor="w", pady=2)
         ttk.Checkbutton(self.body, text="설치 후 바로 실행", variable=self.launch).pack(anchor="w", pady=2)
         ttk.Label(self.body, text="관리자 권한 없이 현재 사용자 계정에만 설치됩니다. 대화 기록과 설정은 %APPDATA%\\PostechChat에 저장됩니다.",
                   style="Muted.TLabel", wraplength=int(500 * dpi_scale), justify="left").pack(anchor="w", pady=(12, 0))
@@ -297,7 +320,7 @@ class InstallerUI:
         self.install_btn = ttk.Button(btns, text="설치", command=self.start)
         self.install_btn.pack(side=tk.RIGHT, padx=(0, 8))
         root.update_idletasks()
-        w, h = int(580 * dpi_scale), int(380 * dpi_scale)  # 고해상도(배율) 화면에서 창이 작아지지 않도록
+        w, h = int(580 * dpi_scale), int(410 * dpi_scale)  # 고해상도(배율) 화면에서 창이 작아지지 않도록
         root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{(root.winfo_screenheight() - h) // 3}")
         if update:
             root.after(300, self.start)
@@ -358,7 +381,7 @@ class InstallerUI:
 
     def _work(self):
         try:
-            failed = install(self.dest.get(), self.desktop.get(), self._progress)
+            failed = install(self.dest.get(), self.desktop.get(), self._progress, self.cli_path.get())
         except Exception as e:
             self.root.after(0, lambda: self._fail(e))
             return
@@ -415,7 +438,7 @@ def main():
                     f.write(f"{time.strftime('%H:%M:%S')} {text}\n")
 
         try:
-            failed = install(dest, "--no-desktop" not in sys.argv, progress)
+            failed = install(dest, "--no-desktop" not in sys.argv, progress, had_cli_path() and "--no-path" not in sys.argv)
         except Exception:
             with log.open("a", encoding="utf-8") as f:
                 f.write(traceback.format_exc())

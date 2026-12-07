@@ -15,6 +15,7 @@ Linux(x86_64)는 release/POSCHAT-linux-x86_64.AppImage(2.2. PortAudio(libportaud
 """
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -100,6 +101,34 @@ def pyinstaller(*args):
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--log-level", "WARN",
         "--workpath", str(WORK / "work"), "--specpath", str(WORK / "spec"), *args,
     ], check=True)
+
+
+def add_cli_exe(spec, version_path=None):
+    """2.4: pyi-makespec이 만든 spec에 콘솔용 실행 파일 poschat(.exe)을 더한다.
+
+    창 앱(PostechChat.exe, console=False)은 Windows에서 표준 입출력이 없어 터미널 CLI가 될 수 없다. 같은 분석(Analysis)·
+    같은 _internal을 쓰는 두 번째 EXE(console=True)를 COLLECT에 함께 넣어, 앱 폴더를 두 벌 만들지 않고 poschat.exe를 둔다."""
+    m = re.search(r"^exe = EXE\(\n.*?^\)\n", spec, re.M | re.S)
+    collect = "coll = COLLECT(\n    exe,"
+    if not m or "console=False" not in m.group(0) or "name='PostechChat'" not in m.group(0) or collect not in spec:
+        sys.exit("spec 모양이 예상과 달라 poschat 실행 파일을 더하지 못했습니다(PyInstaller 버전을 확인하세요).")
+    block = m.group(0)
+    cli = (block.replace("exe = EXE(", "exe_cli = EXE(", 1).replace("name='PostechChat'", "name='poschat'", 1)
+           .replace("console=False", "console=True", 1))
+    if version_path:
+        cli = re.sub(r"version=('[^']*'|\"[^\"]*\")", lambda _: f"version={str(version_path)!r}", cli, count=1)
+    return spec.replace(block, block + cli, 1).replace(collect, collect + "\n    exe_cli,", 1)
+
+
+def pyinstaller_with_cli(*args, distpath, cli_version=None):
+    """앱(PostechChat)과 CLI(poschat, 콘솔)를 한 앱 폴더로 빌드한다(Windows). args는 pyinstaller()와 같은 빌드 옵션."""
+    spec_dir = WORK / "spec"
+    subprocess.run([sys.executable, "-m", "PyInstaller.utils.cliutils.makespec", "--specpath", str(spec_dir), *args],
+                   check=True, stdout=subprocess.DEVNULL)
+    spec = spec_dir / "PostechChat.spec"
+    spec.write_text(add_cli_exe(spec.read_text(encoding="utf-8"), cli_version), encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--log-level", "WARN",
+                    "--workpath", str(WORK / "work"), "--distpath", str(distpath), str(spec)], check=True)
 
 
 def build_mac():
@@ -244,12 +273,13 @@ def main():
         shutil.rmtree(WORK)
 
     print("[1/3] 앱 빌드")
-    pyinstaller(
+    # 2.4: 같은 폴더에 콘솔용 poschat.exe(POSCHAT CLI)도 만든다. 설치 프로그램이 이 폴더를 사용자 PATH에 넣는다
+    pyinstaller_with_cli(
         "--windowed", "--onedir", "--name", "PostechChat", "--icon", str(ICON), *APP_DATA, *APP_EXCLUDES, *dependency_licenses(),
         "--collect-all", "winpty",  # 1.18 터미널: ConPTY 확장 모듈·conpty.dll·OpenConsole.exe(terminal.py가 필요할 때 가져온다)
         "--version-file", version_file("PostechChat.exe", APP_NAME),
-        "--distpath", str(WORK / "app"),
         str(ROOT / "main.py"),
+        distpath=WORK / "app", cli_version=version_file("poschat.exe", f"{APP_NAME} CLI"),
     )
     app_dir = WORK / "app" / "PostechChat"
     sign_tree(app_dir)  # 1.18: 앱의 exe뿐 아니라 아직 서명되지 않은 dll·pyd까지(Store 정책)

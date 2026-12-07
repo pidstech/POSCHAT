@@ -147,6 +147,66 @@ def _register_desktop_entry():
         pass   # 메뉴 등록은 편의 기능이라 실패해도 앱은 연다
 
 
+CLI_MARK = "# POSCHAT CLI: 앱이 만든 파일입니다(앱을 옮기면 다시 씁니다)."
+
+
+def cli_args(argv):
+    """2.4: CLI로 실행됐으면 CLI에 넘길 인자, 아니면 None.
+
+    - 실행 파일 이름이 poschat(Windows의 콘솔용 poschat.exe)
+    - 첫 인자가 cli(macOS·Linux의 ~/.local/bin/poschat 실행 스크립트, `PostechChat cli …`)
+    poschat.exe도 내장 MCP 서버(sys.executable --mcp-server 이름)로 불리므로 그때는 앱 경로로 보낸다."""
+    if not argv:
+        return None
+    if argv[1:2] == ["cli"]:
+        return argv[2:]
+    name = str(argv[0]).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name in ("poschat", "poschat.exe") and argv[1:2] != ["--mcp-server"]:
+        return argv[1:]
+    return None
+
+
+def _cli_launcher_target():
+    """~/.local/bin/poschat이 부를 앱 실행 파일. 배포본(macOS 앱·Linux AppImage)에서만, 아니면 None."""
+    if os.environ.get("POSCHAT_NO_CLI_LINK") == "1":
+        return None
+    if sys.platform.startswith("linux"):
+        return os.environ.get("APPIMAGE") or None
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        exe = str(Path(sys.executable).resolve())
+        # 디스크 이미지에서 바로 연 앱·격리 실행(App Translocation)은 곧 사라지는 경로라 등록하지 않는다
+        if exe.startswith("/Volumes/") or "/AppTranslocation/" in exe:
+            return None
+        return exe
+    return None
+
+
+def register_cli_launcher(target=None, home=None):
+    """2.4 macOS·Linux: 터미널에서 `poschat`으로 CLI를 쓰도록 ~/.local/bin/poschat 실행 스크립트를 만들거나 고친다.
+    사용자가 만든 같은 이름의 파일(CLI_MARK가 없는 파일)은 건드리지 않는다. 만들거나 고쳤으면 그 경로."""
+    import shlex
+
+    target = target or _cli_launcher_target()
+    if not target:
+        return None
+    path = Path(home or Path.home()) / ".local" / "bin" / "poschat"
+    text = f'#!/bin/sh\n{CLI_MARK}\nexec {shlex.quote(str(target))} cli "$@"\n'
+    try:
+        if path.exists() or path.is_symlink():
+            try:
+                current = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None
+            if CLI_MARK not in current or current == text:
+                return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+    except OSError:
+        return None   # 편의 기능이라 실패해도 앱은 연다
+
+
 def _installed_package_licenses():
     """설치된 Python 패키지가 함께 싣는 라이선스 파일(dist-info)."""
     from importlib import metadata
@@ -1719,6 +1779,11 @@ def uninstall(quiet=False):
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key_path)
     except OSError:
         pass
+    try:
+        import win_path
+        win_path.remove(str(app_dir))   # 2.4: 설치 프로그램이 넣은 터미널 명령(poschat.exe) 경로
+    except OSError:
+        pass
     # 실행 중인 자기 자신은 지울 수 없으므로, 프로세스가 끝난 뒤 cmd가 폴더를 지운다.
     subprocess.Popen(f'cmd /c ping 127.0.0.1 -n 3 >nul & rmdir /s /q "{app_dir}"',
                      creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS, cwd=str(app_dir.parent))
@@ -1738,6 +1803,10 @@ def _log_crash():
 
 
 def main():
+    args = cli_args(sys.argv)
+    if args is not None:   # 2.4 POSCHAT CLI: 창을 열지 않는다
+        import cli
+        sys.exit(cli.run(args))
     _extend_mac_path()
     _prepare_linux()
     verify = next((a for a in sys.argv if a.startswith("--verify-install=")), None)
@@ -1758,6 +1827,7 @@ def main():
         elif "--uninstall" in sys.argv:
             uninstall(quiet="--quiet" in sys.argv)
         else:
+            register_cli_launcher()
             run_app()
     except Exception:
         _log_crash()

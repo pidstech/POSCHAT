@@ -172,6 +172,23 @@ jobs:
             if (-not $text.Contains($want)) { Write-Error "selftest에 '$want'이(가) 없습니다."; exit 1 }
           }
 
+      - name: CLI (poschat.exe, console)
+        # 2.4: 같은 앱 폴더의 콘솔용 poschat.exe. 버전 출력, 키 없을 때 종료 코드 2와 안내(표준 오류)
+        shell: pwsh
+        run: |
+          $cli = Join-Path $env:TEMP "PostechChat-build\app\PostechChat\poschat.exe"
+          $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
+          $out = & $cli --version
+          Write-Output "poschat --version: $out"
+          if ($out -ne "POSCHAT $version") { Write-Error "poschat --version이 'POSCHAT $version'이 아닙니다: $out"; exit 1 }
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP "cli-nokey"
+          $env:POSTECH_GENAI_API_KEY = ""
+          $err = & $cli "안녕" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output "종료 코드 $code / $err"
+          if ($code -ne 2) { Write-Error "키 없이 실행한 poschat의 종료 코드가 2가 아닙니다: $code"; exit 1 }
+          if (-not $err.Contains("POSTECH_GENAI_API_KEY")) { Write-Error "키 안내가 없습니다."; exit 1 }
+
       - name: Install silently and check the registered version
         shell: pwsh
         run: |
@@ -179,6 +196,9 @@ jobs:
           Start-Process -FilePath "release\POSCHAT-Setup.exe" -ArgumentList "--silent", "--dir=$dir", "--no-desktop" -Wait
           Get-Content (Join-Path $env:TEMP "PostechChat-install.log")
           if (-not (Test-Path (Join-Path $dir "PostechChat.exe"))) { Write-Error "설치 폴더에 PostechChat.exe가 없습니다."; exit 1 }
+          if (-not (Test-Path (Join-Path $dir "poschat.exe"))) { Write-Error "설치 폴더에 poschat.exe가 없습니다."; exit 1 }
+          $userPath = (Get-ItemProperty "HKCU:\Environment").Path
+          if (-not (($userPath -split ";") -contains $dir)) { Write-Error "사용자 PATH에 설치 폴더가 없습니다: $userPath"; exit 1 }
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
           $registered = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PostechChat").DisplayVersion
           Write-Output "version.py: $version / 설치 프로그램 등록 버전: $registered"
@@ -284,6 +304,10 @@ jobs:
             grep -qF "$want" "$report" || { echo "selftest에 '$want'이(가) 없습니다."; exit 1; }
           done
           codesign --verify --deep --strict "$app"
+          # 2.4 CLI: 앱 실행 파일을 cli 인자로(~/.local/bin/poschat 실행 스크립트가 이렇게 부른다)
+          test "$("$app/Contents/MacOS/PostechChat" cli --version)" = "POSCHAT $version"
+          code=0; HOME="$RUNNER_TEMP/cli-nokey" POSTECH_GENAI_API_KEY= "$app/Contents/MacOS/PostechChat" cli "안녕" 2>"$RUNNER_TEMP/cli.err" || code=$?
+          cat "$RUNNER_TEMP/cli.err"; test "$code" = 2 && grep -qF POSTECH_GENAI_API_KEY "$RUNNER_TEMP/cli.err"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist" | grep -qx "$version"
 
       - name: Check the disk image
@@ -359,6 +383,10 @@ jobs:
           for want in "version: $version" "web: True" "documents: OK" "attachments: OK" "anthropic: OK" "word OK" "powerpoint OK" "excel OK" "paper OK" "notion OK" "firecrawl OK" "stt: OK" "crypto: OK" "rag: OK" "code: OK" "terminal: OK" "ssh: OK" "remote: OK" "lab-agents: OK" "github OK(19)" "research OK(12)" "memory OK(8)" "python OK(3)" "ssh OK(2)"; do
             grep -qF "$want" "$report" || { echo "selftest에 '$want'이(가) 없습니다."; exit 1; }
           done
+          # 2.4 CLI: AppImage를 cli 인자로(~/.local/bin/poschat 실행 스크립트가 이렇게 부른다)
+          test "$(./release/POSCHAT-linux-x86_64.AppImage cli --version)" = "POSCHAT $version"
+          code=0; HOME="$RUNNER_TEMP/cli-nokey" POSTECH_GENAI_API_KEY= ./release/POSCHAT-linux-x86_64.AppImage cli "안녕" 2>"$RUNNER_TEMP/cli.err" || code=$?
+          cat "$RUNNER_TEMP/cli.err"; test "$code" = 2 && grep -qF POSTECH_GENAI_API_KEY "$RUNNER_TEMP/cli.err"
 
       - name: Open the app window (Qt WebEngine on Xvfb)
         env:

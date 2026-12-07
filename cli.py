@@ -711,8 +711,21 @@ def _run(args, session, stdin, printer):
     return EXIT_OK
 
 
-if __name__ == "__main__":
+def run(argv=None):
+    """실행 파일(main.py의 CLI 진입, python cli.py)에서 부른다. 종료 코드를 돌려준다."""
+    if sys.stdout is None or sys.stdin is None:
+        return EXIT_USAGE   # 창 앱 실행 파일(콘솔 없음). Windows는 poschat.exe를 쓴다
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            # Windows에서 파이프·파일로 보낼 때 cp949가 못 쓰는 글자(●·✏️ 등)로 멈추지 않게
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     try:
-        sys.exit(main())
+        return main(argv)
     except KeyboardInterrupt:
-        sys.exit(EXIT_INTERRUPTED)
+        return EXIT_INTERRUPTED
+
+
+if __name__ == "__main__":
+    sys.exit(run())
