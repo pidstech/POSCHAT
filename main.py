@@ -19,6 +19,7 @@ import webview
 
 import adaptive_engine
 import api
+import app_core
 import attachments
 import connectors
 import documents
@@ -32,6 +33,7 @@ import telemetry
 import ui_events
 import updates
 from adaptive_api import AdaptiveApi
+from app_core import ConfigMixin
 from browser_api import BrowserApi
 from code_agent import CodeAgentApi
 from code_api import CodeApi
@@ -145,6 +147,66 @@ def _register_desktop_entry():
         pass   # 메뉴 등록은 편의 기능이라 실패해도 앱은 연다
 
 
+CLI_MARK = "# POSCHAT CLI: 앱이 만든 파일입니다(앱을 옮기면 다시 씁니다)."
+
+
+def cli_args(argv):
+    """2.4: CLI로 실행됐으면 CLI에 넘길 인자, 아니면 None.
+
+    - 실행 파일 이름이 poschat(Windows의 콘솔용 poschat.exe)
+    - 첫 인자가 cli(macOS·Linux의 ~/.local/bin/poschat 실행 스크립트, `PostechChat cli …`)
+    poschat.exe도 내장 MCP 서버(sys.executable --mcp-server 이름)로 불리므로 그때는 앱 경로로 보낸다."""
+    if not argv:
+        return None
+    if argv[1:2] == ["cli"]:
+        return argv[2:]
+    name = str(argv[0]).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name in ("poschat", "poschat.exe") and argv[1:2] != ["--mcp-server"]:
+        return argv[1:]
+    return None
+
+
+def _cli_launcher_target():
+    """~/.local/bin/poschat이 부를 앱 실행 파일. 배포본(macOS 앱·Linux AppImage)에서만, 아니면 None."""
+    if os.environ.get("POSCHAT_NO_CLI_LINK") == "1":
+        return None
+    if sys.platform.startswith("linux"):
+        return os.environ.get("APPIMAGE") or None
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        exe = str(Path(sys.executable).resolve())
+        # 디스크 이미지에서 바로 연 앱·격리 실행(App Translocation)은 곧 사라지는 경로라 등록하지 않는다
+        if exe.startswith("/Volumes/") or "/AppTranslocation/" in exe:
+            return None
+        return exe
+    return None
+
+
+def register_cli_launcher(target=None, home=None):
+    """2.4 macOS·Linux: 터미널에서 `poschat`으로 CLI를 쓰도록 ~/.local/bin/poschat 실행 스크립트를 만들거나 고친다.
+    사용자가 만든 같은 이름의 파일(CLI_MARK가 없는 파일)은 건드리지 않는다. 만들거나 고쳤으면 그 경로."""
+    import shlex
+
+    target = target or _cli_launcher_target()
+    if not target:
+        return None
+    path = Path(home or Path.home()) / ".local" / "bin" / "poschat"
+    text = f'#!/bin/sh\n{CLI_MARK}\nexec {shlex.quote(str(target))} cli "$@"\n'
+    try:
+        if path.exists() or path.is_symlink():
+            try:
+                current = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None
+            if CLI_MARK not in current or current == text:
+                return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+    except OSError:
+        return None   # 편의 기능이라 실패해도 앱은 연다
+
+
 def _installed_package_licenses():
     """설치된 Python 패키지가 함께 싣는 라이선스 파일(dist-info)."""
     from importlib import metadata
@@ -164,7 +226,7 @@ def _installed_package_licenses():
     return sorted(items, key=lambda x: x["name"].lower())
 
 
-class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi):
+class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi, ConfigMixin):
     """JS에서 호출하는 API. 밑줄로 시작하는 이름은 JS에 노출되지 않는다. '연결·도구' 창의 API는 WorkspaceApi,
     브라우저는 BrowserApi(1.13), 논문은 PaperApi(1.14), 코드 편집기는 CodeApi(1.15),
     Code 에이전트는 CodeAgentApi(1.16), 실험 기록은 LabApi(1.16), AI 실행 정책·로컬 AI는 AdaptiveApi(1.17),
@@ -255,10 +317,6 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         if changed:
             storage.save_config(self._config)
 
-    def _mode(self):
-        mode = self._config.get("api_mode", api.DEFAULT_MODE)
-        return mode if mode in api.MODES else api.DEFAULT_MODE
-
     def _on_credit(self, info):
         self._credit = info
         self._push({"type": "credit", "credit": info})
@@ -290,33 +348,6 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
     def _workspace(self):
         ws = self._config.get("workspace", "")
         return ws if ws and os.path.isdir(ws) else ""
-
-    def _api_key(self):
-        """지금 API 방식이 쓰는 키. 일반 AI 모델(Claude)이면 Claude(Anthropic) 키, 일반 AI 모델(GPT)이면 OpenAI 키,
-        아니면(기본) POSTECH GenAI 키. 대화·에이전트·PO노트 노트 만들기·요약·평가 같은 모델 호출은 모두 이 키를 쓴다."""
-        mode = self._mode()
-        if mode == api.ANTHROPIC_MODE:
-            return self._anthropic_key()
-        if mode == api.OPENAI_MODE:
-            return self._openai_key()
-        return self._postech_key()
-
-    def _postech_key(self):
-        """POSTECH GenAI 키. 크레딧 확인과 PO노트의 서버 음성 인식은 API 방식과 관계없이 이 키를 쓴다."""
-        return self._config.get("api_key") or os.environ.get("POSTECH_GENAI_API_KEY", "")
-
-    def _anthropic_key(self):
-        return self._config.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY", "")
-
-    def _openai_key(self):
-        return self._config.get("openai_api_key") or os.environ.get("OPENAI_API_KEY", "")
-
-    def _missing_key_error(self):
-        if self._mode() == api.ANTHROPIC_MODE:
-            return "Claude API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (Claude)'에서 키를 입력하세요."
-        if self._mode() == api.OPENAI_MODE:
-            return "OpenAI API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (GPT)'에서 키를 입력하세요."
-        return "API 키가 없습니다. 설정에서 입력하세요."
 
     def _add(self, thread_id, role, content, **extra):
         with self._lock:
@@ -424,28 +455,6 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             thread["model"] = "auto" if adaptive_engine.active(self._config) else self._default_model()
             storage.save_thread(thread)
             return thread
-
-    def _models(self, mode):
-        """mode에서 고를 수 있는 (모델 ID, 이름). OpenAI 호환 API는 서버에서 받아 둔 목록을 먼저 쓴다."""
-        if mode == "responses":
-            return RESPONSES_MODELS
-        if mode == api.ANTHROPIC_MODE:
-            server = [m for m in self._config.get("anthropic_server_models") or [] if isinstance(m, str) and m]
-            return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)
-        if mode == api.OPENAI_MODE:
-            server = [m for m in self._config.get("openai_server_models") or [] if isinstance(m, str) and m]
-            return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)
-        server = [m for m in self._config.get("server_models") or [] if isinstance(m, str) and m]
-        return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)
-
-    def _model_ids(self, mode):
-        return {model_id for model_id, _ in self._models(mode)}
-
-    def _default_model(self):
-        mode = self._mode()
-        allowed = self._models(mode)
-        configured = api.normalize_model(self._config.get(api.model_config_key(mode)) or api.default_model(mode))
-        return configured if configured in {model_id for model_id, _ in allowed} else allowed[0][0]
 
     def rename_thread(self, thread_id, title):
         title = (title or "").strip()
@@ -1565,24 +1574,12 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                              outcome=outcome, steps=agent.steps, tools=len(agent.tools_run), routed=engine is not None)
             self._sync_schedule(20)  # 대화가 끝나면 잠시 뒤 동기화(켰을 때만)
 
-    def _thread_api_settings(self, thread):
-        settings = ApiSettings.from_config(self._config)
-        model = thread.get("model")
-        allowed = self._models(settings.mode)
-        if model in {model_id for model_id, _ in allowed}:
-            settings.model = model
-        elif settings.model not in {model_id for model_id, _ in allowed}:
-            settings.model = allowed[0][0]
-        return settings
-
     def _confirm(self, thread_id, kind, title, detail, alive, session_allow=None):
         """kind: edit(파일 수정)·run(명령·외부 도구)·write(커넥터 쓰기)는 설정으로 자동 허용할 수 있고,
         send(전송)·destructive(삭제)·exec(코드 실행)·site(브라우저 에이전트의 사이트 승인)는 설정과 관계없이 매번 묻는다."""
         session_allow = self._session_allow if session_allow is None else session_allow
-        permission = self._config.get("permission", "ask")
         always_ask = kind in connectors.ALWAYS_ASK
-        if not always_ask and (permission == "auto_all" or (permission == "auto_edit" and kind == "edit")
-                               or kind in session_allow):
+        if app_core.auto_allowed(self._config, kind, session_allow):
             return True
         if not alive():
             return False
@@ -1782,6 +1779,11 @@ def uninstall(quiet=False):
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key_path)
     except OSError:
         pass
+    try:
+        import win_path
+        win_path.remove(str(app_dir))   # 2.4: 설치 프로그램이 넣은 터미널 명령(poschat.exe) 경로
+    except OSError:
+        pass
     # 실행 중인 자기 자신은 지울 수 없으므로, 프로세스가 끝난 뒤 cmd가 폴더를 지운다.
     subprocess.Popen(f'cmd /c ping 127.0.0.1 -n 3 >nul & rmdir /s /q "{app_dir}"',
                      creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS, cwd=str(app_dir.parent))
@@ -1801,6 +1803,10 @@ def _log_crash():
 
 
 def main():
+    args = cli_args(sys.argv)
+    if args is not None:   # 2.4 POSCHAT CLI: 창을 열지 않는다
+        import cli
+        sys.exit(cli.run(args))
     _extend_mac_path()
     _prepare_linux()
     verify = next((a for a in sys.argv if a.startswith("--verify-install=")), None)
@@ -1821,6 +1827,7 @@ def main():
         elif "--uninstall" in sys.argv:
             uninstall(quiet="--quiet" in sys.argv)
         else:
+            register_cli_launcher()
             run_app()
     except Exception:
         _log_crash()
