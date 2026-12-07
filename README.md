@@ -8,6 +8,7 @@
 - ChatGPT의 UI와 비슷한 직관적인 채팅 화면: 파일 첨부도 가능합니다. (파일당 20MB, 메시지당 10개)
 - PO노트: 강의 녹음을 받아 필기 노트로 정리해주는 기능
 - 에이전트 모드: 작업 폴더를 지정하면 AI가 그 폴더의 파일을 읽고, 수정하고, 명령까지 실행합니다. (Claude Code, Codex 같은 방식)
+- POSCHAT CLI(2.4부터): 터미널에서 `poschat`으로 같은 에이전트와 채팅을 씁니다.
 - 코드 작업: 전체 화면 코드 에디터, 코드 에이전트, SSH 환경 작업 지원
 - 연구 도구: 리서치 라이브러리, 웹 리서치, 내장 브라우저, 논문 뷰어
 - 대화 간 메모리: 이전 대화 내용을 기억해서 이어서 쓸 수 있습니다.
@@ -31,6 +32,7 @@
 3. **설치**를 누릅니다. 관리자 권한은 필요 없습니다.
    - 설치 위치: `%LOCALAPPDATA%\Programs\PostechChat` (이전 버전에서 그대로 업데이트되도록 폴더·실행 파일·데이터 폴더 이름은 1.10과 같습니다)
    - 시작 메뉴와 바탕화면에 바로가기가 생깁니다.
+   - **터미널에서 poschat 명령 쓰기**(2.4부터, 기본 켬): 설치 폴더를 사용자 PATH에 넣어 새로 연 터미널에서 `poschat`([POSCHAT CLI](#터미널에서-쓰기-poschat-cli))을 쓸 수 있습니다.
 4. 처음 실행하면 설정 창이 열립니다. POSTECH GenAI API 키를 입력하세요. 본인 Claude API 키로 쓰려면 API 방식에서 **일반 AI 모델 (Claude)**를, 본인 OpenAI API 키로 GPT를 쓰려면 **일반 AI 모델 (GPT)**를 고르고 키를 넣습니다.
 
 제거는 **설정 → 앱 → 설치된 앱 → POSCHAT → 제거**에서 합니다. 대화 기록과 설정(`%APPDATA%\PostechChat`)은 지우지 않고 남겨 둡니다.
@@ -42,6 +44,8 @@ Releases의 `POSCHAT-mac.dmg`를 받아 엽니다. Apple Silicon(M1 이후) 맥�
 1. 열린 창에서 **POSCHAT**(앱 파일 이름은 PostechChat.app)을 **Applications(응용 프로그램)** 폴더로 끌어다 놓습니다.
 2. 앱에는 Apple 개발자 서명·공증이 없어서, 처음 실행하면 "확인되지 않은 개발자" 또는 "열 수 없음" 경고가 뜹니다. 응용 프로그램 폴더에서 앱을 **Control 키를 누른 채 클릭 → 열기**를 누르세요. macOS 15 이후에서는 **시스템 설정 → 개인정보 보호 및 보안**의 아래쪽에서 **그래도 열기**를 누릅니다. 한 번 허용하면 이후에는 그대로 실행됩니다.
 3. 처음 실행하면 설정 창이 열립니다. POSTECH GenAI API 키를 입력하세요.
+
+앱을 한 번 열면 터미널 명령 `~/.local/bin/poschat`([POSCHAT CLI](#터미널에서-쓰기-poschat-cli))이 생깁니다. macOS는 기본적으로 이 폴더가 PATH에 없으므로 `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`를 한 번 실행하고 터미널을 새로 여세요.
 
 대화 기록과 설정은 `~/Library/Application Support/PostechChat`에 저장됩니다. 에이전트의 `run` 단계는 macOS 셸(`/bin/sh`)로 실행됩니다. 제거는 응용 프로그램 폴더의 앱을 휴지통으로 옮기면 됩니다(대화 기록 폴더는 남습니다).
 
@@ -57,6 +61,7 @@ Releases의 `POSCHAT-linux-x86_64.AppImage`를 받습니다. x86_64(64비트 Int
 - 대화 기록과 설정은 `~/.config/PostechChat`에 저장됩니다. 커넥터 토큰은 GNOME 키링·KWallet(Secret Service)에 두고, 없으면 앱 전용 파일에 둡니다.
 - 앱 창은 앱에 함께 들어 있는 Qt WebEngine으로 띄웁니다. 앱이 자기 화면만 열고 외부 웹페이지는 열지 않기 때문에 배포본에서는 Chromium 샌드박스를 끕니다(Ubuntu 24.04의 AppArmor 제한 때문). 켜려면 `QTWEBENGINE_DISABLE_SANDBOX=0`을 주고 실행하세요.
 - Linux에는 아직 앱 안 **브라우저** 화면이 없습니다. 나머지 기능(채팅·에이전트·PO노트·Code·Lab·MCP)은 같습니다.
+- 처음 실행하면 터미널 명령 `~/.local/bin/poschat`([POSCHAT CLI](#터미널에서-쓰기-poschat-cli))도 만듭니다(끄려면 `POSCHAT_NO_CLI_LINK=1`). Ubuntu 등은 이 폴더가 PATH에 있어 새 터미널에서 바로 `poschat`을 쓸 수 있습니다.
 - 업데이트는 앱이 새 AppImage를 받아 서명을 확인한 뒤 지금 파일과 바꿉니다. 앱을 닫았다가 다시 열면 새 버전입니다. AppImage가 있는 폴더에 쓸 수 있어야 합니다.
 - 제거는 AppImage 파일과 `~/.local/share/applications/poschat.desktop`을 지우면 됩니다(대화 기록 폴더는 남습니다).
 
@@ -198,6 +203,25 @@ Releases의 `POSCHAT-linux-x86_64.AppImage`를 받습니다. x86_64(64비트 Int
 각 단계는 대화에 한 줄씩 표시되고, 누르면 자세한 내용(파일 내용, 변경 diff, 명령 출력)이 펼쳐집니다. **파일 수정과 명령 실행은 실행 전에 diff나 명령을 보여 주고 승인을 받습니다.** 설정에서 "파일 수정은 자동 허용" 등으로 바꿀 수 있습니다. 파일 도구는 경로를 검사해 작업 폴더 밖의 접근을 차단합니다. 다만 `run`은 작업 폴더를 시작 위치로 하는 일반 셸 명령이며, 운영체제 수준의 샌드박스가 아닙니다. 승인한 명령은 현재 사용자 권한으로 다른 위치나 네트워크에 접근할 수 있습니다.
 
 작업 폴더가 없거나 에이전트를 끄면 일반 챗봇으로 동작합니다.
+
+### 터미널에서 쓰기 (POSCHAT CLI)
+
+2.4부터 터미널에서 `poschat` 명령으로 같은 에이전트(Code 에이전트)와 채팅을 씁니다. 앱에 넣은 API 키·모델·MCP 커넥터·스킬·메모리를 그대로 쓰므로 앱에서 키를 한 번 넣어 두면 됩니다(또는 환경 변수 `POSTECH_GENAI_API_KEY`). 설치 방법은 [Windows](#설치)·[macOS](#macos)·[Linux](#linux-22부터)를 보세요.
+
+```
+poschat                                # 대화형: 현재 폴더가 작업 폴더
+poschat "이 폴더의 README를 요약해줘"      # 한 번 실행하고 답만 출력
+git diff | poschat "커밋 메시지 써줘"      # 표준 입력을 질문에 붙임
+poschat --chat "질문"                  # 에이전트 없이 채팅만
+poschat --mode auto_edit "테스트 고쳐줘"  # 수정은 바로, 명령은 묻기
+```
+
+- 옵션: `-m <모델>`(앱에서 고를 수 있는 모델, `auto`, `local:<이름>`), `-C <폴더>`(작업 폴더), `--mode plan|ask|auto_edit`(기본 `ask`: 수정·명령 매번 묻기, `plan`: 읽기만), `-v`(도구 단계의 diff·출력을 모두), `--no-color`, `--version`.
+- 파일 수정은 diff를, 명령은 명령 줄을 보여 주고 `y`(예)·`a`(이번 세션 동안 허용)·`n`(아니오)으로 묻습니다. 표준 입력이 파이프여도 터미널에서 묻고, 터미널이 없으면 거부합니다.
+- 답은 표준 출력, 진행 상황·도구 단계·승인 질문은 표준 오류로 씁니다(`poschat "…" > answer.md`로 답만 저장).
+- 대화형 명령: `/model [ID]`, `/mode [plan|ask|auto_edit]`, `/chat`·`/agent`, `/skills`(`/<스킬 이름> [요청]`으로 실행), `/init`, `/memory`, `/mcp`, `/clear`, `/help`, `/exit`. 줄 끝 `\`로 여러 줄 입력, 작업 중 Ctrl+C는 그 작업만 멈춥니다.
+- CLI 대화는 앱의 대화 목록에 넣지 않습니다(그 실행 동안만 이어집니다).
+- 종료 코드: 0 성공, 1 오류, 2 사용법·키 없음, 130 Ctrl+C.
 
 ### 모델과 스트리밍
 
@@ -380,6 +404,9 @@ POSTECH GenAI 서버의 모델은 자체 시스템 프롬프트 때문에 "사�
 | `ai_memory.py` | ai-memory 연동: 작업 폴더의 workspace·project 결정, 인계 받기·남기기 |
 | `office_mcp.py` | 내장 MCP 서버(word·powerpoint·excel)와 모든 내장 서버의 공통 실행 루프. 앱 exe를 `--mcp-server <이름>`으로 실행하면 이 서버가 됩니다. |
 | `paper_mcp.py` · `notion_mcp.py` · `firecrawl_mcp.py` | 내장 MCP 서버 paper(arXiv·Semantic Scholar), notion(Notion API), firecrawl(Firecrawl API) |
+| `cli.py` | POSCHAT CLI(2.4): 터미널 대화형·한 번 실행·파이프 입력, 승인 질문, 슬래시 명령. 앱 실행 파일은 이름이 `poschat`이거나 첫 인자가 `cli`면 이 모듈로 실행됩니다. |
+| `app_core.py` | 앱(Bridge)과 CLI가 함께 쓰는 화면 없는 도우미: API 방식·키·모델 목록·대화별 모델, 승인 규칙 |
+| `win_path.py` | Windows 사용자 PATH에 설치 폴더 넣기·빼기(설치 프로그램·제거가 씀, 콘솔용 `poschat.exe`) |
 | `api.py` | POSTECH GenAI API 호출(OpenAI 호환 Chat Completions / OpenAI Responses / a1), 스트리밍 해석, 이미지·음성 입력, 사용량·크레딧 기록 |
 | `po_note.py` | PO노트 저장(전사·노트·메모·강의 자료)과 필기 노트 프롬프트·생성(긴 전사는 나눠 정리 후 합치기) |
 | `updates.py` | 자동 업데이트: 업데이트 서버 확인, 이 기기용 설치 파일 내려받기(크기·SHA-256·Ed25519 서명 확인) |
@@ -482,6 +509,7 @@ Linux AppImage는 `libportaudio2`와 [appimagetool](https://github.com/AppImage/
 
 ## 버전 기록
 
+- 2.4.0 — **POSCHAT CLI**: 터미널에서 `poschat`으로 에이전트·채팅(대화형·한 번 실행·파이프 입력, y/a/n 승인, 권한 모드, 슬래시 명령). Windows는 콘솔용 `poschat.exe`와 사용자 PATH, macOS·Linux는 `~/.local/bin/poschat`. [릴리스 노트](docs/release-notes/v2.4.0.md)
 - 2.1.1 — **PO노트 서버 보정 멈춤 수정**: 녹음 중 크레딧 확인 뒤 서버 보정이 녹음 끝까지 멈추던 문제. 멈춘 동안 2분마다 크레딧을 다시 확인하고, 멈춘 구간도 다시 고치며, 멈춤·다시 시작을 표시. [릴리스 노트](docs/release-notes/v2.1.1.md)
 - 2.1.0 — **PLMS 연결 제거**: PLMS(수업·공지·자료) 기능과 학교 계정 자동 로그인(SSO)을 모두 없앰. 예전에 저장한 PLMS 계정은 첫 실행 때 OS 보안 저장소에서 지움. [릴리스 노트](docs/release-notes/v2.1.0.md)
 - 1.18.9 — **공개 배포 전 보안 보강**: '다시 묻지 않기' 규칙의 `&` 우회 차단, 채팅 답변의 외부 이미지·위험 링크 차단, 텍스트 첨부는 앱 안에서 보기, 채팅 명령의 비밀 환경 변수 제거·위험 명령 매번 확인, API 키를 OS 보안 저장소로, 업데이트 내려받기 대체 경로, 릴리스 태그 점검. [릴리스 노트](docs/release-notes/v1.18.9.md)
