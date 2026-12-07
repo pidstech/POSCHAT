@@ -176,6 +176,7 @@ jobs:
         # 2.4: 같은 앱 폴더의 콘솔용 poschat.exe. 버전 출력, 키 없을 때 종료 코드 2와 안내(표준 오류)
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false   # 종료 코드 2는 기대한 값이다
           $cli = Join-Path $env:TEMP "PostechChat-build\app\PostechChat\poschat.exe"
           $version = python -c "from version import APP_VERSION; print(APP_VERSION)"
           $out = & $cli --version
@@ -188,6 +189,8 @@ jobs:
           Write-Output "종료 코드 $code / $err"
           if ($code -ne 2) { Write-Error "키 없이 실행한 poschat의 종료 코드가 2가 아닙니다: $code"; exit 1 }
           if (-not $err.Contains("POSTECH_GENAI_API_KEY")) { Write-Error "키 안내가 없습니다."; exit 1 }
+          $global:LASTEXITCODE = 0   # 기대한 종료 코드 2가 이 단계의 결과로 남지 않게
+          exit 0
 
       - name: Install silently and check the registered version
         shell: pwsh
