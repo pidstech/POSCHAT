@@ -163,7 +163,7 @@ def append_segment(note_id, segment):
 def _append_segment(note_id, segment):
     items = transcript(note_id)
     item = {"start": float(segment["start"]), "end": float(segment["end"]), "text": str(segment["text"])}
-    for key in ("id", "conf", "src"):
+    for key in ("id", "conf", "src", "low"):
         if segment.get(key) is not None:
             item[key] = segment[key]
     items.append(item)

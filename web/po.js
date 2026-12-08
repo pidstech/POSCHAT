@@ -374,7 +374,8 @@ function notePane() {
 
 function segmentRow(seg) {
   // 로컬 AI가 확신하지 못한 구간은 흐리게 보인다. 하이브리드 방식이면 서버가 곧 고친다.
-  const low = seg.src !== "server" && seg.conf != null && seg.conf < LOW_CONF;
+  // 2.4.1: 모델마다 문턱이 달라 녹음이 정해 준 low를 먼저 쓴다(그 전 전사는 conf와 0.8로)
+  const low = seg.src !== "server" && seg.conf != null && (seg.low ?? seg.conf < LOW_CONF);
   return h("div", { class: "po-seg" + (low ? " low" : ""), "data-id": seg.id ?? null,
     title: seg.src === "server" ? "POSTECH 서버가 받아 적거나 고친 구간" : low ? `로컬 AI 신뢰도 ${Math.round(seg.conf * 100)}%` : null },
   h("span", { class: "po-seg-time" }, fmtClock(seg.start)), h("span", {}, seg.text));

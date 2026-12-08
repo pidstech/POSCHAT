@@ -52,6 +52,8 @@ APP_DATA = [
     # PO노트 음성 인식: sherpa-onnx는 onnxruntime 등 공유 라이브러리를 sherpa_onnx/lib에 둔다.
     # sounddevice의 PortAudio는 PyInstaller 훅이 함께 넣는다.
     "--collect-binaries", "sherpa_onnx",
+    # 2.4.1 고정밀 모델(stt_cohere.py)은 pip의 onnxruntime으로 돌린다. 네이티브 라이브러리(capi/)를 빠짐없이 넣는다.
+    "--collect-binaries", "onnxruntime",
     # 1.11 개인 Claude API: Anthropic SDK는 리소스 모듈 일부를 처음 쓸 때 불러오므로 하위 모듈을 모두 넣는다.
     "--collect-submodules", "anthropic",
 ]
