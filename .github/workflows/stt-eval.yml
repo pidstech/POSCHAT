@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Beomjoon Kim
+# SPDX-License-Identifier: AGPL-3.0-only
+name: PO노트 음성 인식 측정
+
+# 2.4.1: 로컬 음성 인식 모델(한국어 Zipformer와 고정밀 Cohere Transcribe 2 Nano)을 실제 모델로 잰다.
+# - 글자 오류율(CER, Zeroth-Korean·FLEURS 한국어), 처리 속도(RTF, 앱과 같은 CPU 스레드 2개)
+# - 신뢰도 문턱별로 서버 보정(크레딧) 없이 넘어가는 비율: stt.LOCAL_MODELS["cohere"]["conf_threshold"]를 정하는 근거
+# - Windows: sherpa-onnx(내장 onnxruntime.dll)와 pip onnxruntime을 한 프로세스에 불러 함께 돌아가는지
+# 모델·데이터는 커밋을 고정해 받고 SHA-256으로 확인한다(stt.download). 결과는 작업 로그와 asr-eval-* 결과물에 남는다.
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "데이터마다 문장 수(비우면 60)"
+        required: false
+        default: "60"
+  pull_request:
+    paths:
+      - stt.py
+      - stt_cohere.py
+      - tools/asr_eval.py
+      - .github/workflows/stt-eval.yml
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            limit: ${{ inputs.limit || '60' }}
+          - os: windows-latest
+            limit: "20"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyarrow soundfile
+
+      - name: Measure ko and cohere
+        shell: bash
+        env:
+          PYTHONUTF8: "1"  # Windows 콘솔에서도 한글 결과를 그대로 찍는다
+        run: |
+          python tools/asr_eval.py "$RUNNER_TEMP/asr" --models ko,cohere --variants rms0.05_up --threads 2 \
+            --limit ${{ matrix.limit }} 2>&1 | tee asr-eval.txt
+          test "${PIPESTATUS[0]}" = 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: asr-eval-${{ matrix.os }}
+          path: asr-eval.txt
+          if-no-files-found: ignore

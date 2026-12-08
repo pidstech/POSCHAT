@@ -22,3 +22,6 @@ python-pptx>=1.0
 numpy>=1.26
 sounddevice>=0.5
 sherpa-onnx==1.13.8
+# 2.4.1 PO노트 고정밀 모델(Cohere Transcribe 2 Nano, stt_cohere.py). sherpa-onnx 1.13.8 안의 onnxruntime(1.28.x)과
+# 같은 1.28 줄에 맞춘다: Windows에서 같은 이름(onnxruntime.dll)이 한 프로세스에 함께 불려도 C API 판이 같다.
+onnxruntime==1.28.0

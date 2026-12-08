@@ -63,6 +63,7 @@ document reading and the built-in Office MCP servers:
 | sounddevice | Microphone capture for PO노트 | MIT |
 | PortAudio (via sounddevice) | Audio I/O library | MIT-style (PortAudio license) |
 | sherpa-onnx (and its bundled ONNX Runtime) | On-device speech recognition and voice activity detection | Apache-2.0 (ONNX Runtime: MIT) |
+| onnxruntime, flatbuffers, protobuf, packaging | On-device speech recognition with the Cohere Transcribe 2 Nano model (version 2.4.1) | MIT, Apache-2.0, BSD-3-Clause, Apache-2.0 OR BSD-2-Clause |
 | requests, urllib3, charset-normalizer, idna | HTTP | Apache-2.0, MIT, MIT, BSD-3-Clause |
 | certifi | CA certificates | MPL-2.0 |
 | anthropic | Personal Claude API (official Anthropic Python SDK) | Apache-2.0 |
@@ -128,7 +129,14 @@ their publishers' terms: the Silero VAD model
 (https://huggingface.co/csukuangfj/vad), the k2-fsa Korean Zipformer model
 (https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24) and
 the SenseVoice Small model converted for sherpa-onnx
-(https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17).
+(https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17),
+and (version 2.4.1) the ONNX conversion of Cohere Transcribe 2 Nano
+(https://huggingface.co/whisperian/cohere-transcribe-2.0-nano-onnx). Cohere
+Transcribe 2 Nano is by Cohere Labs under the Apache License 2.0
+(https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano); the conversion
+(4-bit encoder, INT8 decoder from Masterx's conversion) is also Apache-2.0.
+POSCHAT's own code that runs it (stt_cohere.py) reimplements its audio
+features and decoding without PyTorch.
 Silero VAD is MIT-licensed and the Korean Zipformer model is Apache-2.0 (converted
 from johnBamma/icefall-asr-ksponspeech-zipformer-2024-06-24). SenseVoice Small is
 distributed by Alibaba under the FunASR Model Open Source License Agreement 1.1

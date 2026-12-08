@@ -162,7 +162,7 @@ Releases의 `POSCHAT-linux-x86_64.AppImage`를 받습니다. x86_64(64비트 Int
 | 로컬 AI만 | 이 PC에서 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)로 처리 | 없음(인터넷도 필요 없음) | CPU 스레드 2개만 쓰는 가벼운 모델. |
 
 - **크레딧은 거의 호출 수로 정해집니다**(호출당 약 8크레딧 + 음성 1초당 약 0.05크레딧, 5초 9 · 23초 9 · 60초 10 · 120초 14크레딧으로 측정). 그래서 하이브리드는 서버 보정을 약 2분씩 모아 한 번에 보냅니다.
-- **로컬 신뢰도**: 한국어 모델은 토큰 확률의 평균을 신뢰도로 냅니다. 0.8 아래인 줄은 전사 화면에서 흐리게 보이고, 그런 줄이 든 묶음은 서버가 보정합니다. 다국어 모델은 신뢰도를 내지 않아 모든 묶음을 보정합니다.
+- **로컬 신뢰도**: 한국어 모델과 고정밀 모델(2.4.1)은 토큰 확률의 평균을 신뢰도로 냅니다. 0.8 아래인 줄은 전사 화면에서 흐리게 보이고, 그런 줄이 든 묶음은 서버가 보정합니다. 다국어 모델은 신뢰도를 내지 않아 모든 묶음을 보정합니다.
 - **로컬 AI 정확도**(1.10.0, 독립 공개 데이터의 글자 오류율, 숫자 표기 차이는 뺌):
   - 측정 데이터: Zeroth-Korean(낭독 뉴스, 60문장)과 FLEURS 한국어(위키 문장 낭독, 60문장).
 
@@ -179,12 +179,13 @@ Releases의 `POSCHAT-linux-x86_64.AppImage`를 받습니다. x86_64(64비트 Int
 - 자동 방식에서 로컬 모델이 아직 없으면 첫 녹음은 서버로 받아 적으면서 한국어 모델을 내려받고, 다음 녹음부터 하이브리드로 동작합니다.
 - POSTECH GenAI에는 음성 인식 전용 API(`/audio/transcriptions`)가 없어서 Chat Completions의 음성 입력으로 받아 적습니다.
 
-로컬 AI 모델은 둘 중에서 고릅니다.
+로컬 AI 모델은 셋 가운데 고릅니다.
 
 | 모델 | 내려받기 | 언어 | 비고 |
 |---|---|---|---|
 | 한국어 (권장) | 약 76MB | 한국어 | k2-fsa Zipformer(KsponSpeech 학습). 가장 가볍고 한국어 띄어쓰기까지 정확합니다. |
 | 다국어 | 약 240MB | 한국어·영어·일본어·중국어 | SenseVoice Small. 영어 강의나 한영 혼용 강의용입니다. |
+| 고정밀 (2.4.1) | 약 284MB(풀면 약 490MB) | 한국어·영어 등 14개 | [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)(Apache-2.0)의 [ONNX 변환본](https://huggingface.co/whisperian/cohere-transcribe-2.0-nano-onnx). 문장부호까지 받아 적고 신뢰도를 내서, 로컬이 확신하는 묶음은 서버 보정(크레딧)을 건너뜁니다. sherpa-onnx가 아니라 onnxruntime으로 돌리고, 한국어 모델보다 CPU를 많이 씁니다. |
 
 - 말 구간은 음성 구간 검출(Silero VAD, 약 2MB, 첫 녹음 때 자동으로 내려받음)로 끊습니다. 녹음 소리 자체는 저장하지 않고 전사 글만 저장합니다.
 - 마이크는 설정에서 고릅니다(기본: 시스템 기본 마이크). macOS는 처음 녹음할 때 마이크 권한을 묻습니다.
@@ -411,6 +412,7 @@ POSTECH GenAI 서버의 모델은 자체 시스템 프롬프트 때문에 "사�
 | `po_note.py` | PO노트 저장(전사·노트·메모·강의 자료)과 필기 노트 프롬프트·생성(긴 전사는 나눠 정리 후 합치기) |
 | `updates.py` | 자동 업데이트: 업데이트 서버 확인, 이 기기용 설치 파일 내려받기(크기·SHA-256·Ed25519 서명 확인) |
 | `stt.py` | PO노트 음성 인식: 마이크(sounddevice) → 음성 구간 검출(Silero VAD) → 로컬 AI(sherpa-onnx) 또는 POSTECH 서버, 모델 내려받기 |
+| `stt_cohere.py` | PO노트 고정밀 로컬 모델(2.4.1): Cohere Transcribe 2 Nano ONNX를 onnxruntime으로 돌림(소리 특징·탐욕 디코딩·토큰→글을 torch 없이) |
 | `attachments.py` | 채팅창 첨부 파일: 조각 업로드, 종류 확인, 문서·텍스트 내용 뽑기, 이미지 |
 | `storage.py` | 대화·설정 저장(`%APPDATA%\PostechChat`), memory.md·USER.md, 첨부 파일 폴더, 모델 API 사용량, 다른 대화 검색 |
 | `web/` | 화면(HTML/CSS/JS, marked·DOMPurify·KaTeX 포함). PO노트 화면은 `web/po.js` |
@@ -509,6 +511,7 @@ Linux AppImage는 `libportaudio2`와 [appimagetool](https://github.com/AppImage/
 
 ## 버전 기록
 
+- 2.4.1 — **PO노트 고정밀 로컬 모델**: Cohere Transcribe 2 Nano(Apache-2.0)를 세 번째 로컬 모델로 추가. 로컬이 정확할수록 하이브리드의 서버 보정(크레딧)이 줄어듭니다. [릴리스 노트](docs/release-notes/v2.4.1.md)
 - 2.4.0 — **POSCHAT CLI**: 터미널에서 `poschat`으로 에이전트·채팅(대화형·한 번 실행·파이프 입력, y/a/n 승인, 권한 모드, 슬래시 명령). Windows는 콘솔용 `poschat.exe`와 사용자 PATH, macOS·Linux는 `~/.local/bin/poschat`. [릴리스 노트](docs/release-notes/v2.4.0.md)
 - 2.1.1 — **PO노트 서버 보정 멈춤 수정**: 녹음 중 크레딧 확인 뒤 서버 보정이 녹음 끝까지 멈추던 문제. 멈춘 동안 2분마다 크레딧을 다시 확인하고, 멈춘 구간도 다시 고치며, 멈춤·다시 시작을 표시. [릴리스 노트](docs/release-notes/v2.1.1.md)
 - 2.1.0 — **PLMS 연결 제거**: PLMS(수업·공지·자료) 기능과 학교 계정 자동 로그인(SSO)을 모두 없앰. 예전에 저장한 PLMS 계정은 첫 실행 때 OS 보안 저장소에서 지움. [릴리스 노트](docs/release-notes/v2.1.0.md)

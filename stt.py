@@ -6,6 +6,8 @@
 
 - 로컬 AI: sherpa-onnx로 이 기기에서 인식한다. 인터넷·크레딧이 필요 없고 CPU 스레드 2개만 쓴다.
   모델은 처음 쓸 때 한 번 내려받는다(한국어 약 76MB, 다국어 약 240MB).
+  2.4.1: 고정밀 모델 Cohere Transcribe 2 Nano(약 284MB)는 sherpa-onnx 대신 onnxruntime으로 돌린다(stt_cohere.py).
+  로컬이 정확할수록 하이브리드가 서버 보정을 덜 불러 크레딧이 덜 든다.
 - POSTECH GenAI 서버: POSTECH에는 음성 인식 API(/audio/transcriptions)가 없지만, OpenAI 호환 Chat Completions의
   Gemini 3.8 Flash가 음성(input_audio)을 받아 적는다. 크레딧은 거의 호출 수로 정해진다(호출당 약 8 + 음성 1초당 약 0.05).
 - 하이브리드(자동 방식의 기본): 로컬 AI가 바로 받아 적고, 약 2분치 구간 가운데 로컬 신뢰도가 낮은 구간이 있을 때만
@@ -42,6 +44,9 @@ VAD_FILES = [
 ]
 _KO = f"{_HF}/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24/resolve/0fb4b2b5c8d3e5766121481ba911961e3649c664"
 _SV = f"{_HF}/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07"
+_CT = f"{_HF}/whisperian/cohere-transcribe-2.0-nano-onnx/resolve/0f160e8363f4febc59b4d8524a12239995f25b5f"
+# 파일 항목: (풀어 둔 이름, 주소, 크기, SHA-256[, (받는 파일 크기, 받는 파일 SHA-256)]).
+# 다섯째 값이 있으면 받는 파일은 '바이트 섞기 + gzip'(byte-shuffle-gzip-v1)으로 줄인 것이라 받은 뒤 풀어서 확인한다.
 LOCAL_MODELS = {
     "ko": {
         "label": "한국어 (가벼움, 권장)",
@@ -69,6 +74,41 @@ LOCAL_MODELS = {
              "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
             ("tokens.txt", f"{_SV}/tokens.txt", 315894,
              "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+        ],
+    },
+    "cohere": {
+        "label": "고정밀 (Cohere Transcribe 2 Nano)",
+        "desc": "Cohere Transcribe 2 Nano(Apache-2.0)를 ONNX로 바꾼 모델. 한국어·영어 등 14개 언어를 문장부호와 함께 "
+                "받아 적습니다. 한국어 모델보다 무겁지만(내려받기 약 284MB, 풀면 약 490MB) 정확할수록 서버 보정이 덜 필요해 "
+                "하이브리드의 크레딧이 줄어듭니다.",
+        "kind": "cohere",
+        "dir": "cohere-transcribe-2-nano-0f160e8",
+        "runtime": ("onnxruntime",),  # sherpa-onnx가 아니라 이 패키지로 돌린다
+        # 토큰 확률 평균이 이보다 낮은 구간이 있으면 서버로 보정한다. 2.4.1 처음 값은 Zipformer와 같고,
+        # tools/asr_eval.py의 신뢰도별 오류율을 보고 맞춘다.
+        "conf_threshold": 0.8,
+        "files": [
+            ("config.json", f"{_CT}/config.json", 11722,
+             "116dbc63cec3d0e1b0400ae0cc97e834b6e8367229179e69c83798c566786a4f"),
+            ("encoder/model.onnx", f"{_CT}/encoder/model.onnx", 524810,
+             "b691c5c0c0c446a8fd6b44de428eff7041c0f49ca06c86ccb7fd0f9b5effaa33"),
+            ("encoder/model.onnx.data", f"{_CT}/encoder/model.onnx.data.bsgz", 339908608,
+             "1d7d711fcf022efc109bc9bc76b683fb4dba174cc4af4b61cfe3155ff1b0b8f1",
+             (205877976, "c1bbe19608d61f0296c2c3e54b7423e68ead2a347bef7350dd688d5f434d4ea9")),
+            ("cache_init/model.onnx", f"{_CT}/cache_init/model.onnx", 11955,
+             "a890b3b7f34edc7a721852155380418f3cc95c8f88204c07a4005aa8756b7888"),
+            ("cache_init/model.onnx.data", f"{_CT}/cache_init/model.onnx.data.bsgz", 4874240,
+             "dd3593f02f13bdce47c0c2be0ec510dc55cc22c811b76e6c7292ec7f773187ab",
+             (4206269, "95a43b7152f665fe9616e9fa5886bed9f3ed9b69bb99b214d4b811c4d2213cc6")),
+            ("decoder/model.onnx", f"{_CT}/decoder/model.onnx", 235381,
+             "29a52b7c228dce41c68e9ca404449d29de05280aa237fe48c3ce655a6de3a8fa"),
+            ("decoder/model.onnx.data", f"{_CT}/decoder/model.onnx.data.bsgz", 142659584,
+             "71b41f9a8fc277cb8a7b84960341ade869e37b64f9707d37a914aab3163d3ae6",
+             (70880047, "eedfd7c657c4ac80c3d81348776754c6d99d62d7480e07b7f0394064800c6225")),
+            ("frontend.f32", f"{_CT}/frontend.f32", 133184,
+             "9146ac7cbdcc9daa9d28e4ef7ee9959b44a6990a30e8af2698ead4ab49176f9f"),
+            ("tokenizer.json", f"{_CT}/tokenizer.json", 1816684,
+             "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"),
         ],
     },
 }
@@ -120,7 +160,13 @@ def selfcheck():
         devices = len(input_devices())
     except Exception as e:  # CI 러너처럼 오디오 장치가 없어도 라이브러리만 있으면 된다
         devices = f"? ({type(e).__name__})"
-    return f"OK (sherpa-onnx {getattr(sherpa_onnx, '__version__', '?')}, 마이크 {devices}개)"
+    try:  # 2.4.1 고정밀 모델: sherpa-onnx의 onnxruntime과 한 프로세스에 함께 불러와지는지까지 본다
+        import onnxruntime
+        onnxruntime.InferenceSession  # noqa: B018  pybind 확장(네이티브 라이브러리)을 실제로 불러온다
+    except Exception as e:
+        return f"FAIL 고정밀 음성 인식(onnxruntime) 라이브러리를 불러오지 못했습니다: {type(e).__name__}: {e}"
+    return (f"OK (sherpa-onnx {getattr(sherpa_onnx, '__version__', '?')}, onnxruntime {onnxruntime.__version__}, "
+            f"마이크 {devices}개)")
 
 
 def input_devices():
@@ -142,7 +188,27 @@ def _model_dir(key):
 
 
 def _files_ok(directory, files):
-    return all((directory / name).is_file() and (directory / name).stat().st_size == size for name, _, size, _ in files)
+    return all((directory / f[0]).is_file() and (directory / f[0]).stat().st_size == f[2] for f in files)
+
+
+def _download_size(f):
+    return f[4][0] if len(f) > 4 else f[2]
+
+
+_runtime_ok = {}
+
+
+def runtime_ok(key):
+    """key 모델을 돌릴 라이브러리가 이 앱에 들어 있는지(고정밀 모델은 onnxruntime)."""
+    names = LOCAL_MODELS[key].get("runtime", ())
+    if names not in _runtime_ok:
+        try:
+            for name in names:
+                __import__(name)
+            _runtime_ok[names] = True
+        except Exception:  # ImportError, 네이티브 라이브러리 OSError
+            _runtime_ok[names] = False
+    return _runtime_ok[names]
 
 
 def vad_installed():
@@ -155,7 +221,33 @@ def model_installed(key):
 
 def models_status():
     return [{"key": key, "label": m["label"], "desc": m["desc"], "installed": model_installed(key),
-             "size_mb": round(sum(f[2] for f in m["files"]) / 1e6)} for key, m in LOCAL_MODELS.items()]
+             "size_mb": round(sum(_download_size(f) for f in m["files"]) / 1e6)}
+            for key, m in LOCAL_MODELS.items() if runtime_ok(key)]
+
+
+def _unshuffle(source, target, size, sha256, cancelled=None, block_bytes=1024 * 1024):
+    """byte-shuffle-gzip-v1을 푼다: gzip을 풀고 1MiB 블록마다 4바이트 단위로 섞어 둔 순서를 되돌린다.
+    블록 안의 바이트는 [모든 값의 0번째 바이트..., 1번째..., 2번째..., 3번째...]로 놓여 있고, 4로 나눈 나머지는 그대로다."""
+    import gzip
+    import numpy as np
+    digest, remaining = hashlib.sha256(), size
+    with gzip.open(source, "rb") as stream, open(target, "wb") as out:
+        while remaining:
+            if cancelled and cancelled():
+                raise SttError("내려받기를 취소했습니다.")
+            count = min(remaining, block_bytes)
+            block = stream.read(count)
+            if len(block) != count:
+                raise SttError(f"내려받은 모델 파일이 손상되었습니다. 다시 시도하세요: {target.name}")
+            aligned = count // 4 * 4
+            restored = np.frombuffer(block[:aligned], dtype=np.uint8).reshape(4, -1).T.tobytes() + block[aligned:]
+            out.write(restored)
+            digest.update(restored)
+            remaining -= count
+        if stream.read(1):
+            raise SttError(f"내려받은 모델 파일이 손상되었습니다. 다시 시도하세요: {target.name}")
+    if digest.hexdigest() != sha256:
+        raise SttError(f"내려받은 모델 파일이 손상되었습니다. 다시 시도하세요: {target.name}")
 
 
 def download(key, on_progress=None, cancelled=None):
@@ -166,11 +258,14 @@ def download(key, on_progress=None, cancelled=None):
             raise SttError(f"알 수 없는 모델: {key}")
         jobs += [(_model_dir(key), f) for f in LOCAL_MODELS[key]["files"]]
     jobs = [(d, f) for d, f in jobs if not _files_ok(d, [f])]
-    total = sum(f[2] for _, f in jobs)
+    total = sum(_download_size(f) for _, f in jobs)
     done = 0
-    for directory, (name, url, size, sha256) in jobs:
-        directory.mkdir(parents=True, exist_ok=True)
+    for directory, f in jobs:
+        name, url = f[0], f[1]
+        packed = f[4] if len(f) > 4 else None
+        size, sha256 = packed if packed else (f[2], f[3])
         target, part = directory / name, directory / (name + ".part")
+        target.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         try:
             with requests.get(url, stream=True, timeout=(15, 60), headers={"User-Agent": "POSCHAT"}) as r:
@@ -187,7 +282,15 @@ def download(key, on_progress=None, cancelled=None):
                             on_progress(done, total)
             if part.stat().st_size != size or digest.hexdigest() != sha256:
                 raise SttError(f"내려받은 모델 파일이 손상되었습니다. 다시 시도하세요: {name}")
-            part.replace(target)
+            if packed:
+                unpacked = directory / (name + ".unpack")
+                try:
+                    _unshuffle(part, unpacked, f[2], f[3], cancelled)
+                    unpacked.replace(target)
+                finally:
+                    unpacked.unlink(missing_ok=True)
+            else:
+                part.replace(target)
         except requests.RequestException as e:
             raise SttError(f"모델을 내려받지 못했습니다(네트워크 오류): {e}") from e
         finally:
@@ -225,7 +328,11 @@ class LocalEngine:
         self.key = key
         self.kind = m["kind"]
         self.label = f"로컬 AI · {m['label']}"
-        if self.kind == "transducer":
+        self.conf_threshold = m.get("conf_threshold", CONF_THRESHOLD)
+        if self.kind == "cohere":
+            import stt_cohere
+            self._rec = stt_cohere.Recognizer(d, language, NUM_THREADS)
+        elif self.kind == "transducer":
             self._rec = sherpa_onnx.OfflineRecognizer.from_transducer(
                 encoder=str(d / "encoder.int8.onnx"), decoder=str(d / "decoder.int8.onnx"),
                 joiner=str(d / "joiner.int8.onnx"), tokens=str(d / "tokens.txt"),
@@ -241,6 +348,9 @@ class LocalEngine:
     def recognize(self, samples):
         """(글, 신뢰도). 신뢰도는 토큰 확률의 평균(0~1)이고, 모델이 알려 주지 않으면(SenseVoice) None."""
         import numpy as np
+        if self.kind == "cohere":
+            text, conf = self._rec.recognize(level(samples))
+            return text, conf if text else None
         stream = self._rec.create_stream()
         stream.accept_waveform(SAMPLE_RATE, level(samples))
         self._rec.decode_stream(stream)
@@ -627,7 +737,8 @@ class LiveSession:
                     break
                 batch.append(nxt)
                 speech += len(nxt[1])
-            if all(seg["conf"] is not None and seg["conf"] >= CONF_THRESHOLD for seg, _ in batch):
+            threshold = getattr(self.engine, "conf_threshold", CONF_THRESHOLD)
+            if all(seg["conf"] is not None and seg["conf"] >= threshold for seg, _ in batch):
                 self.stats["skipped_batches"] += 1  # 로컬이 모두 확신한다: 크레딧을 쓰지 않는다
                 continue
             if not self._budget():
