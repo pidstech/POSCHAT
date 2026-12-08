@@ -263,6 +263,7 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(stt._runtime_ok, {("onnxruntime",): True}):
             row = [m for m in stt.models_status() if m["key"] == "cohere"][0]
             self.assertEqual(row["size_mb"], 284)
+        self.assertEqual(stt.LOCAL_MODELS["cohere"]["conf_threshold"], 0.95)
         self.assertIn("ko", [m["key"] for m in stt.models_status()])
 
 
@@ -286,6 +287,28 @@ class ThresholdTests(unittest.TestCase):
             return len(refiner.calls)
         self.assertEqual(run(None), 0)   # 기본 문턱 0.8: 0.85는 확신
         self.assertEqual(run(0.9), 1)    # 엔진 문턱 0.9: 보정한다
+
+    def test_segments_carry_the_engine_low_flag(self):
+        segs = []
+        local = FakeLocal([0.9, 0.97])
+        local.conf_threshold = 0.95
+        session = stt.LiveSession(local, segs.append)
+        session._segmenter = type("S", (), {"_np": np})()
+        for i in range(2):
+            session._jobs.put((i * 16000 * 12, np.zeros(16000, dtype=np.float32)))
+        session._jobs.put(None)
+        session._transcribe()
+        self.assertEqual([s.get("low") for s in segs], [None, None])  # 하이브리드가 아니면 conf가 없다
+
+        session = stt.LiveSession(local, segs.append, refiner=FakeRefiner(lambda d: d), on_refine=lambda *a: None)
+        local.confs = [0.9, 0.97]
+        segs.clear()
+        session._segmenter = type("S", (), {"_np": np})()
+        for i in range(2):
+            session._jobs.put((i * 16000 * 12, np.zeros(16000, dtype=np.float32)))
+        session._jobs.put(None)
+        session._transcribe()
+        self.assertEqual([s["low"] for s in segs], [True, False])
 
 
 if __name__ == "__main__":

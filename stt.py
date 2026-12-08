@@ -84,9 +84,10 @@ LOCAL_MODELS = {
         "kind": "cohere",
         "dir": "cohere-transcribe-2-nano-0f160e8",
         "runtime": ("onnxruntime",),  # sherpa-onnx가 아니라 이 패키지로 돌린다
-        # 토큰 확률 평균이 이보다 낮은 구간이 있으면 서버로 보정한다. 2.4.1 처음 값은 Zipformer와 같고,
-        # tools/asr_eval.py의 신뢰도별 오류율을 보고 맞춘다.
-        "conf_threshold": 0.8,
+        # 토큰 확률 평균이 이보다 낮은 구간이 있으면 서버로 보정한다. 이 모델은 신뢰도가 높게 나와서(0.8이면 모든 문장이
+        # 통과) Zipformer의 0.8을 쓸 수 없다. CI stt-eval(2026-12-08, Zeroth 60문장): 0.95 이상 93%의 CER 4.6%,
+        # 전체 8.2% → 틀린 문장이 0.95 아래에 몰린다. FLEURS 60문장은 모두 0.95 이상(CER 2.7%).
+        "conf_threshold": 0.95,
         "files": [
             ("config.json", f"{_CT}/config.json", 11722,
              "116dbc63cec3d0e1b0400ae0cc97e834b6e8367229179e69c83798c566786a4f"),
@@ -647,6 +648,8 @@ class LiveSession:
     def _emit(self, begin, end, text, conf, src):
         seg = {"id": self._next_id, "start": round(self._offset + begin / SAMPLE_RATE, 2),
                "end": round(self._offset + end / SAMPLE_RATE, 2), "text": text, "conf": conf, "src": src}
+        if conf is not None:  # 2.4.1: 화면이 흐리게 보일지를 모델별 문턱으로 정한다(서버 보정 판단과 같은 값)
+            seg["low"] = conf < getattr(self.engine, "conf_threshold", CONF_THRESHOLD)
         self._next_id += 1
         self.stats["segments"] += 1
         self._context = (self._context + " " + text)[-400:]
