@@ -90,6 +90,8 @@ function routeBadge(route) {
       `(입력 약 ${c.frontier_tokens_est} 토큰, 대화 전체면 약 ${c.full_tokens_est} 토큰 — 추정)`]);
   }
   if (route.escalated) rows.push(["승격 이유", route.escalation_reason || "-"]);
+  if (route.compressed) rows.push(["대화 압축", `지난 메시지 ${route.compressed}개를 요약해 로컬 모델에 보냄(빠르게)`]);
+  if (route.web) rows.push(["웹", "앱이 웹에서 찾은 결과를 붙여 로컬 모델이 답함(검색 후 답하기)"]);
   if (route.judge) rows.push(["판정", `이 PC의 ${route.judge.model}이(가) 요청 종류를 판정 (${route.judge.ms}ms)`]);
   if (route.trimmed) rows.push(["문맥", `로컬 모델의 문맥 한도 때문에 앞선 대화·기록 ${route.trimmed.toLocaleString()}자를 생략했습니다`]);
   if (route.escalation_error) rows.push(["승격 실패", route.escalation_error]);

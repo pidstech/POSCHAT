@@ -63,6 +63,7 @@ class LocalRequest:
     temperature: float = None                   # None이면 모델 기본값
     think: bool = None                          # 생각(thinking) 모델의 생각 단계. False면 끈다(판정처럼 빨라야 할 때)
     keep_alive: str = ""                        # 모델을 메모리에 남겨 둘 시간(예: "30m"). 비우면 실행기 기본값
+    tools: list = None                          # 2.8: Ollama 도구 정의(local_tools). 주면 format(JSON) 대신 도구 호출로 고르게 한다
 
 
 @dataclass
@@ -75,6 +76,7 @@ class LocalResult:
     ms: int = 0
     load_ms: int = 0
     tokens_per_s: float = 0.0
+    tool_calls: list = field(default_factory=list)   # 2.8: 모델이 부른 도구(message.tool_calls)
 
 
 class LocalModelProvider:
@@ -428,7 +430,9 @@ class OllamaProvider(LocalModelProvider):
         body = {"model": request.model, "messages": [message], "stream": True}
         if options:
             body["options"] = options
-        if request.schema:
+        if request.tools:
+            body["tools"] = request.tools
+        elif request.schema:
             body["format"] = request.schema
         elif request.json_format:
             body["format"] = "json"
@@ -438,7 +442,7 @@ class OllamaProvider(LocalModelProvider):
             body["keep_alive"] = str(request.keep_alive)
         started = time.monotonic()
         r = self._request("POST", "/api/chat", body, timeout=max(10.0, float(request.timeout)), stream=True)
-        text, final = "", {}
+        text, final, calls = "", {}, []
         try:
             if r.status_code == 404:
                 raise LocalAIError(self._error_text(r) or f"로컬 모델 '{request.model}'이(가) 설치되어 있지 않습니다.", "model")
@@ -466,7 +470,10 @@ class OllamaProvider(LocalModelProvider):
                     err = str(obj["error"])[:300]
                     kind = "context" if "context" in err.lower() else "resource" if "memory" in err.lower() else "error"
                     raise LocalAIError(f"로컬 AI 오류: {err}", kind)
-                piece = (obj.get("message") or {}).get("content") if isinstance(obj.get("message"), dict) else None
+                msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                if isinstance(msg.get("tool_calls"), list):
+                    calls.extend(c for c in msg["tool_calls"] if isinstance(c, dict))
+                piece = msg.get("content")
                 if isinstance(piece, str) and piece:
                     text += piece
                     if len(text) > MAX_REPLY_CHARS:
@@ -490,7 +497,7 @@ class OllamaProvider(LocalModelProvider):
         return LocalResult(text=strip_think(text), model=request.model, done_reason=str(final.get("done_reason") or "stop"),
                            input_tokens=_num(final.get("prompt_eval_count")), output_tokens=out,
                            ms=int((time.monotonic() - started) * 1000), load_ms=_num(final.get("load_duration")) // 1_000_000,
-                           tokens_per_s=round(out / (eval_ns / 1e9), 1) if eval_ns and out else 0.0)
+                           tokens_per_s=round(out / (eval_ns / 1e9), 1) if eval_ns and out else 0.0, tool_calls=calls)
 
     def measure(self, model_id, cancelled=None):
         """짧은 질문 하나로 속도를 잰다: {"tokens_per_s", "first_ms", "ms", "load_ms"}."""

@@ -239,14 +239,20 @@ def discover_skills(workspace):
     return skills
 
 
+# 2.8: 프로젝트 지침 파일. INIT.md가 없으면 다른 코딩 에이전트의 지침 파일(AGENTS.md·CLAUDE.md)을 읽는다
+INIT_FILES = ("INIT.md", "AGENTS.md", "CLAUDE.md")
+
+
 def load_init(workspace):
     if not workspace:
         return None
-    try:
-        return (remote_fs.path_of(workspace) / "INIT.md" if remote_fs.is_remote(workspace) else Path(workspace) / "INIT.md") \
-            .read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
+    base = remote_fs.path_of(workspace) if remote_fs.is_remote(workspace) else Path(workspace)
+    for name in INIT_FILES:
+        try:
+            return (base / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    return None
 
 
 def _extract_remote(p):
@@ -337,14 +343,84 @@ def salvage_answer(reply):
     return m.group(1).replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
 
 
+# 2.8: 작은 모델이 답을 {"summary": …, "steps": [...]} 같은 JSON으로 쓰면 글로 바꿔 보인다(사용자 제보)
+TEXT_KEYS = ("answer", "final_answer", "response", "reply", "summary", "explanation", "explain", "content", "text",
+             "message", "result", "conclusion", "description", "detail", "details", "steps", "points", "items")
+FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?```\s*$", re.S)
+
+
+def _md(value, depth=0):
+    pad = "  " * depth
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (int, float, bool)) or value is None:
+        return "" if value is None else str(value)
+    if isinstance(value, list):
+        lines = []
+        for item in value:
+            body = _md(item, depth + 1)
+            if not body:
+                continue
+            first, _, rest = body.partition("\n")
+            lines.append(f"{pad}- {first.strip()}" + (f"\n{rest}" if rest else ""))
+        return "\n".join(lines)
+    if isinstance(value, dict):
+        ordered = [k for k in TEXT_KEYS if k in value] + [k for k in value if k not in TEXT_KEYS]
+        parts = []
+        for k in ordered:
+            v = value[k]
+            if k in ("step", "id", "index", "no", "number") and isinstance(v, (int, str)) and len(value) > 1:
+                continue   # 단계 번호는 글머리표가 대신한다
+            body = _md(v, depth)
+            if not body:
+                continue
+            if k in TEXT_KEYS and isinstance(v, str):
+                parts.append(body if depth else body + "\n")
+            elif isinstance(v, (list, dict)) and k in TEXT_KEYS:
+                parts.append(body)
+            else:
+                parts.append(f"**{k}**: {body}" if not isinstance(v, (list, dict)) else f"**{k}**\n{body}")
+        return "\n".join(parts).strip()
+    return str(value)
+
+
+def readable(text):
+    """답 전체가 (단계가 아닌) JSON이면 마크다운 글로 바꾼다. 아니면 그대로."""
+    raw = str(text or "").strip()
+    m = FENCED_JSON_RE.match(raw)
+    body = m.group(1).strip() if m else raw
+    if not body[:1] in ("{", "["):
+        return text
+    obj = _decode_json(body)
+    if obj is None:
+        obj = _decode_lenient(body) if body.startswith("{") else None
+    if not isinstance(obj, (dict, list)) or (isinstance(obj, dict) and "action" in obj):
+        return text
+    out = _md(obj)
+    return out or text
+
+
+def answer_like(action, known):
+    """2.8: 없는 단계(예: explain)에 설명 글이 실려 오면 그 글을 답으로(done) 받는다. 아니면 None."""
+    if not isinstance(action, dict) or action.get("action") in known or action.get("action") == "done":
+        return None
+    for k in TEXT_KEYS:
+        v = action.get(k)
+        if isinstance(v, str) and len(v.strip()) >= 20:
+            return {"action": "done", "answer": v}
+        if isinstance(v, (list, dict)) and v:
+            return {"action": "done", "answer": _md(v)}
+    return None
+
+
 def clean_reply(reply):
     """2.7 안전망: 모델의 단계 JSON을 사용자에게 그대로 보이지 않는다(답만 건지거나, 못 건지면 안내)."""
     text = THINK_BLOCK_RE.sub("", reply or "").strip()
     if not ACTION_JSON_RE.search(text):
-        return text or (reply or "")
+        return readable(text) or (reply or "")
     action = parse_action(text)
     if action and action.get("action") == "done":
-        return str(action.get("answer") or "작업을 마쳤습니다.")
+        return readable(str(action.get("answer") or "작업을 마쳤습니다."))
     answer = salvage_answer(text)
     if answer is not None:
         return answer
@@ -563,7 +639,7 @@ class Agent:
 
     step_purpose = "agent_step"       # CodeAgent는 code_agent_step
 
-    def _ask(self, prompt, on_delta=None, images=None, purpose="chat", cache_prefix=0):
+    def _ask(self, prompt, on_delta=None, images=None, purpose="chat", cache_prefix=0, augment=None):
         """cache_prefix: prompt의 앞부분 몇 글자가 단계마다 같은지(프롬프트 캐싱을 켰을 때만 쓴다)."""
         cache_prefix = cache_prefix if self.prompt_cache else 0
         if self.engine is not None:
@@ -571,7 +647,8 @@ class Agent:
 
             try:
                 reply = self.engine.ask(prompt, purpose=purpose, task_text=self._task_text, on_delta=on_delta, images=images,
-                                        attachments=bool(self.attachment_blocks or images), cache_prefix=cache_prefix)
+                                        attachments=bool(self.attachment_blocks or images), cache_prefix=cache_prefix,
+                                        **({"augment": augment} if augment else {}))
             except adaptive_engine.AdaptiveError as e:
                 raise ApiError(str(e)) from e
         else:
@@ -764,7 +841,20 @@ class Agent:
         parts += self.attachment_blocks
         parts.append("[현재 요청]\n" + task)
         self.on_status("답변을 작성하는 중...")
-        return self._ask("\n\n".join(parts), on_delta=self.on_delta, images=self.images, purpose="chat")
+        return self._ask("\n\n".join(parts), on_delta=self.on_delta, images=self.images, purpose="chat", augment=self._web_augment(task))
+
+    def _web_augment(self, task):
+        """2.8 채팅 모드 '검색 후 답하기': 최신 정보가 필요한 요청이면, 로컬 모델이 답하게 됐을 때 엔진이 부를 검색 함수."""
+        import web_answer
+
+        if not self.web or self.engine is None or not web_answer.needs_web(task):
+            return None
+
+        def augment():
+            block, _ = web_answer.context(task, on_status=self.on_status, on_tool=self.on_tool)
+            self.on_status("답변을 작성하는 중...")
+            return block
+        return augment
 
     # ---- 에이전트 루프 ----
 
@@ -893,10 +983,11 @@ class Agent:
                         log.append((_compact_action(read_action), self._execute(read_action)))
                         read_paths.add(rel)
                     continue
+            action = answer_like(action, self._known_actions()) or action
             if action["action"] == "read":
                 read_paths.add(str(action.get("path", "")).replace("\\", "/").lstrip("./"))
             if action["action"] == "done":
-                return str(action.get("answer") or "작업을 마쳤습니다.")
+                return readable(str(action.get("answer") or "작업을 마쳤습니다."))
             if self.cancelled():
                 return "(작업을 중지했습니다.)"
 
@@ -998,12 +1089,16 @@ class Agent:
             lines.append(f"{i + 1}. {action} →\n{obs}")
         return "\n\n".join(lines)
 
+    def _known_actions(self):
+        return {n[len("_tool_"):] for n in dir(self) if n.startswith("_tool_")} | {"done"}
+
     def _execute(self, action):
         name = action.get("action")
         args = {k: v for k, v in action.items() if k != "action"}
         fn = getattr(self, f"_tool_{name}", None) if isinstance(name, str) else None
         if fn is None:
-            obs = f"오류: 알 수 없는 단계 '{name}'"
+            obs = (f"오류: 알 수 없는 단계 '{name}'. 위 [도구]에 있는 단계만 쓰세요"
+                   f"({', '.join(sorted(self._known_actions())[:40])}). 사용자에게 답하려면 done의 answer에 쓰세요.")
             self.on_tool(f"⚠ 알 수 없는 단계: {name}", obs)
             return obs
         try:

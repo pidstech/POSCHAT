@@ -78,6 +78,32 @@ class AgentLoopTests(unittest.TestCase):
         self.assertNotIn('"action"', out)
 
 
+class JsonAnswerTests(AgentLoopTests):
+    """2.8 사용자 제보: 로컬 모델이 없는 단계(explain)를 부르고, 답을 {"summary", "steps"} JSON으로 써서 그대로 보였다."""
+    REPORT = json.dumps({"summary": "Pb 6s가 VBM을 이루는 까닭을 정리했습니다.",
+                         "steps": [{"step": 1, "description": "원리", "details": ["6s 고립쌍", "I 5p와 반결합"]},
+                                   {"step": 2, "description": "더 찾아볼 것", "details": ["최신 논문"]}]}, ensure_ascii=False, indent=1)
+
+    def test_reported_case_is_readable(self):
+        tools = []
+        out = self.run_agent(['{"action": "explain", "topic": "Pb"}', '{"action": "explain", "topic": "Pb"}', self.REPORT,
+                              '{"action": "done", "answer": ' + json.dumps(self.REPORT, ensure_ascii=False) + '}'])
+        self.assertNotIn('"summary"', out)
+        self.assertNotIn("{", out)
+        self.assertIn("Pb 6s가 VBM을 이루는 까닭", out)
+        self.assertIn("- 원리", out)
+        self.assertIn("  - 6s 고립쌍", out)
+
+    def test_unknown_action_with_text_becomes_the_answer(self):
+        out = self.run_agent(['{"action": "explain", "explanation": "Pb 6s 고립쌍 전자가 I 5p와 반결합을 이뤄 VBM을 이룹니다."}'])
+        self.assertEqual(out, "Pb 6s 고립쌍 전자가 I 5p와 반결합을 이뤄 VBM을 이룹니다.")
+
+    def test_readable_keeps_normal_text_and_actions(self):
+        self.assertEqual(agent_mod.readable("그냥 답입니다 {괄호}"), "그냥 답입니다 {괄호}")
+        self.assertEqual(agent_mod.readable('{"action": "read", "path": "a"}'), '{"action": "read", "path": "a"}')
+        self.assertEqual(agent_mod.readable("```json\n[\"가\", \"나\"]\n```"), "- 가\n- 나")
+
+
 class ThinkTests(unittest.TestCase):
     def test_strip(self):
         self.assertEqual(local_ai.strip_think("<think>추론\n중</think>\n\n## 답\n본문"), "## 답\n본문")
