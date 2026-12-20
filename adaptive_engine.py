@@ -115,6 +115,54 @@ def local_model_of(model):
     return model[6:] if model.startswith("local:") else ""
 
 
+# 2.6.1 문맥 창: 요청마다 필요한 만큼 키운다(모델 한도·메모리 안에서). 그래도 넘치면 가운데(오래된 기록)를 줄인다
+CTX_STEPS = (8192, 16384, 32768, 65536, 131072)
+CTX_OUT_RESERVE = 2048        # 답을 쓸 자리(토큰)
+CTX_IMAGE_TOKENS = 1300       # 이미지 하나(화면 캡처 1280px 기준, 넉넉히)
+CTX_KV_BYTES_PER_1K = 64 * 2**20   # local_ai.estimate_memory와 같은 어림: 문맥 1천 토큰당 약 64MB
+TRIM_MARKER = "\n\n…(이 로컬 모델의 문맥 한도 때문에 앞선 대화·작업 기록 {n}자를 생략했습니다)…\n\n"
+
+
+def context_cap(base_ctx, model_max, kv_budget):
+    """이 모델·PC에서 쓸 수 있는 가장 큰 문맥(토큰). 설정값(base)은 늘 허용하고, 그 위로는 모델 한도와
+    남는 메모리(kv_budget 바이트)가 허락하는 만큼."""
+    base = int(base_ctx or 8192)
+    model_max = int(model_max or 0) or base
+    extra = int(max(0, kv_budget or 0) / CTX_KV_BYTES_PER_1K * 1000)
+    return max(min(base, model_max), min(model_max, base + extra, CTX_STEPS[-1]))
+
+
+def plan_context(est_tokens, n_images, base_ctx, cap):
+    """(num_ctx, 프롬프트에 쓸 수 있는 토큰 또는 None). None이면 줄이지 않아도 들어간다."""
+    need = int(est_tokens) + n_images * CTX_IMAGE_TOKENS + CTX_OUT_RESERVE
+    base = int(base_ctx or 8192)
+    for step in sorted({base, *CTX_STEPS}):
+        if step > cap:
+            break
+        if step >= max(need, base):
+            return step, None
+    return cap, max(0, cap - n_images * CTX_IMAGE_TOKENS - CTX_OUT_RESERVE)
+
+
+def trim_middle(prompt, max_tokens, head_chars=0, measure=None):
+    """(줄인 프롬프트, 뺀 글자 수). 앞(지시문, head_chars까지)과 끝(최근 기록·요청)은 남기고 가운데를 뺀다.
+    measure: 토큰을 세는 함수(기본은 어림). 실행기가 거절한 뒤에는 len(글자 1개 = 토큰 1개, 가장 나쁜 경우)으로 센다."""
+    measure = measure or router.estimate_tokens
+    if measure(prompt) <= max_tokens:
+        return prompt, 0
+    keep = int(len(prompt) * max_tokens / max(1, measure(prompt)) * 0.97)
+    for _ in range(8):
+        head = min(int(head_chars or 0), int(keep * 0.6)) or int(keep * 0.3)
+        head = max(head, int(keep * 0.2))
+        tail = max(0, keep - head - len(TRIM_MARKER) - 8)
+        cut = len(prompt) - head - tail
+        out = prompt[:head] + TRIM_MARKER.format(n=cut) + (prompt[-tail:] if tail else "")
+        if measure(out) <= max_tokens:
+            return out, cut
+        keep = int(keep * 0.9)
+    return out, cut
+
+
 class LocalRuntime:
     """로컬 실행기의 상태(연결·모델·기능·자원)를 잠시 기억한다. Bridge가 하나를 두고 여러 실행이 같이 쓴다(스레드 안전)."""
 
@@ -174,6 +222,15 @@ class LocalRuntime:
     def resources(self):
         return self._cached("res", self.RES_TTL, local_ai.system_resources)
 
+    def context_cap(self, model):
+        """이 모델에 요청할 수 있는 가장 큰 문맥. 메모리는 남는 것의 절반까지만 문맥(KV 캐시)에 쓴다."""
+        base = int(settings(self._config())["local"].get("num_ctx") or 8192)
+        try:
+            model_max = int(self.capabilities(model).get("context_length") or 0)
+        except local_ai.LocalAIError:
+            model_max = 0
+        return context_cap(base, model_max, local_ai.memory_budget(self.resources()) // 2)
+
     def candidate(self, model):
         """(Candidate 또는 None, 쓸 수 없는 이유)."""
         if not local_ai.SUPPORTED:
@@ -193,8 +250,8 @@ class LocalRuntime:
         if not caps.get("completion"):
             return None, "이 로컬 모델은 글을 만들지 못함(임베딩 전용 등)"
         num_ctx = int(settings(self._config())["local"].get("num_ctx") or 8192)
-        ctx = min(num_ctx, caps.get("context_length") or num_ctx)
-        need = local_ai.estimate_memory(info.get("size"), ctx)
+        need = local_ai.estimate_memory(info.get("size"), min(num_ctx, caps.get("context_length") or num_ctx))
+        ctx = self.context_cap(model)   # 2.6.1: 라우터는 키울 수 있는 최대 문맥으로 판단한다
         budget = local_ai.memory_budget(self.resources())
         speed = (settings(self._config())["local"].get("speed") or {}).get(model) or {}
         return router.Candidate(provider="local", model=model, context_length=ctx, vision=bool(caps.get("vision")),
@@ -285,6 +342,30 @@ class AdaptiveEngine:
                          input_tokens=res.input_tokens, output_tokens=res.output_tokens, tokens_per_s=res.tokens_per_s,
                          load_ms=res.load_ms, done_reason=res.done_reason)
         return res
+
+    def _fit_context(self, model, prompt, images, base_ctx, record, squeeze=1.0):
+        """(num_ctx, 보낼 프롬프트). 필요한 만큼 문맥을 키우고, 그래도 넘치면 가운데를 줄인다(record["trimmed"]에 글자 수)."""
+        n_images = len(images or [])
+        try:
+            cap = self.runtime.context_cap(model)
+        except Exception:
+            cap = base_ctx
+        num_ctx, room = plan_context(router.estimate_tokens(prompt), n_images, base_ctx, cap)
+        measure = None
+        if squeeze < 1.0:   # 어림이 빗나갔다: 가장 큰 문맥으로, 글자 1개 = 토큰 1개로 세어 확실히 줄인다
+            num_ctx = cap
+            room = int(max(0, cap - n_images * CTX_IMAGE_TOKENS - CTX_OUT_RESERVE) * squeeze)
+            measure = len
+        if room is None:
+            return num_ctx, prompt
+        if room < 1000:
+            raise local_ai.LocalAIError(f"이 로컬 모델의 문맥({cap}토큰)에 이미지 {n_images}개와 요청이 들어가지 않습니다. "
+                                        "문맥이 더 긴 모델을 고르거나 이미지를 줄이세요.", kind="context")
+        sent, cut = trim_middle(prompt, room, self._cache_prefix, measure)
+        if cut:
+            record["trimmed"] = cut
+            telemetry.record("context_trim", model=f"local:{model}", chars=cut, num_ctx=num_ctx, area=self.area_hint)
+        return num_ctx, sent
 
     def _cloud(self, prompt, on_delta, images, model=None, escalated=False, tier="frontier", purpose="", cache_prefix=0):
         """cloud_ask(prompt, model, on_delta, images[, cache_prefix=]) → 글 또는 (글, 사용량). 사용량은 서버가 알려 준 실제 토큰
@@ -460,11 +541,18 @@ class AdaptiveEngine:
             self._emit(kind="provisional", provider="local", model=route.model)
         attempt_prompt, retries_left = prompt, self.s["local_retries"]
         text, gate, local_error = "", None, None
+        squeeze = 1.0   # 실행기가 문맥이 넘친다고 거절하면 한 번 더 줄여서 다시
         while True:
             t0 = time.monotonic()
             try:
-                res = self._local(route.model, attempt_prompt, images, on_delta, json_format, route_ctx)
+                num_ctx, sent = self._fit_context(route.model, attempt_prompt, images, route_ctx, record, squeeze)
+                res = self._local(route.model, sent, images, on_delta, json_format, num_ctx)
             except local_ai.LocalAIError as e:
+                if e.kind == "context" and squeeze == 1.0 and not self.cancelled():
+                    squeeze = 0.6
+                    record["attempts"].append({"provider": "local", "model": route.model, "ok": False, "error": e.kind,
+                                               "detail": str(e)[:200], "ms": int((time.monotonic() - t0) * 1000)})
+                    continue
                 local_error = e
                 record["attempts"].append({"provider": "local", "model": route.model, "ok": False, "error": e.kind,
                                            "detail": str(e)[:200], "ms": int((time.monotonic() - t0) * 1000)})
@@ -709,7 +797,7 @@ class AdaptiveEngine:
                 counts[r["provider"]] += 1
         keep = ("provider", "model", "label", "reason", "task", "difficulty", "task_label", "difficulty_label", "policy", "status", "ms",
                 "api_call", "est_cost", "tier", "chain", "consulted", "consult", "economics", "reason_code",
-                "escalated", "escalation_reason", "provisional", "attempts", "gate", "stage", "constraints", "escalation_error")
+                "escalated", "escalation_reason", "provisional", "attempts", "gate", "stage", "constraints", "escalation_error", "trimmed")
         return {**{k: main.get(k) for k in keep}, "calls": len(self.routes), "counts": counts}
 
 

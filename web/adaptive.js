@@ -90,6 +90,7 @@ function routeBadge(route) {
       `(입력 약 ${c.frontier_tokens_est} 토큰, 대화 전체면 약 ${c.full_tokens_est} 토큰 — 추정)`]);
   }
   if (route.escalated) rows.push(["승격 이유", route.escalation_reason || "-"]);
+  if (route.trimmed) rows.push(["문맥", `로컬 모델의 문맥 한도 때문에 앞선 대화·기록 ${route.trimmed.toLocaleString()}자를 생략했습니다`]);
   if (route.escalation_error) rows.push(["승격 실패", route.escalation_error]);
   const dev = !!(S.config || {}).developer_mode;
   if (dev) {
@@ -406,7 +407,7 @@ async function showAdaptive() {
           "클라우드 메타데이터·링크 로컬 주소는 언제나 막고, 리다이렉트를 따라가지 않으며, API 키를 보내지 않습니다.")),
       h("div", { class: "row" },
         h("div", { class: "field", style: "flex:2" }, h("label", {}, "기본 로컬 모델"), defaultModel),
-        h("div", { class: "field", style: "flex:1" }, h("label", {}, "문맥 길이(토큰)"), numCtx)),
+        h("div", { class: "field", style: "flex:1" }, h("label", { title: "긴 대화는 앱이 모델 한도·메모리 안에서 저절로 키웁니다(2.6.1)" }, "기본 문맥 길이(토큰, 길면 자동으로 늘림)"), numCtx)),
       h("small", { class: "muted block" }, st.resources && st.resources.reliable
         ? `이 PC: RAM ${fmtBytes(st.resources.ram_total)} (남은 ${fmtBytes(st.resources.ram_available)})` +
           (st.resources.gpus && st.resources.gpus.length ? ` · GPU ${st.resources.gpus.map((g) => `${g.name} ${fmtBytes(g.vram_free)}/${fmtBytes(g.vram_total)}`).join(", ")}` : "") +

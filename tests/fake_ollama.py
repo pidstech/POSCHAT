@@ -116,6 +116,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/chat":
             if body.get("model") not in srv.models:
                 return self._send(404, {"error": f"model \"{body.get('model')}\" not found, try pulling it first"})
+            if srv.enforce_ctx:   # 2.6.1: 진짜 Ollama처럼 문맥(num_ctx)을 넘으면 400(글자 1개 = 토큰 1개로 센다)
+                used = sum(len(str(m.get("content") or "")) for m in body.get("messages") or [])
+                used += 1300 * sum(len(m.get("images") or []) for m in body.get("messages") or [])
+                ctx = int((body.get("options") or {}).get("num_ctx") or 2048)
+                srv.ctx_seen.append(ctx)
+                if used > ctx:
+                    return self._send(400, {"error": "the prompt is longer than the context length currently available to the "
+                                                     "model; shorten the prompt, adjust the context length in settings, or use "
+                                                     "a model with a longer context length"})
             reply = srv.replies.pop(0) if srv.replies else "기본 답변입니다."
             reply = {"text": reply} if isinstance(reply, str) else dict(reply)
             if reply.get("status"):
@@ -158,6 +167,8 @@ class FakeOllama:
         self.httpd.old_version = False
         self.httpd.redirect_all = False
         self.httpd.pull_error = ""
+        self.httpd.enforce_ctx = False
+        self.httpd.ctx_seen = []
         self.httpd.pull_delay = 0.0
         # 가짜 모델은 메모리를 쓰지 않는다. 러너의 RAM 크기와 관계없이 같은 경로를 시험한다.
         self._memory_patch = patch("local_ai._memory", return_value=(32 * 2**30, 24 * 2**30))
