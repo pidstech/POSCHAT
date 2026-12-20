@@ -32,6 +32,7 @@ POSCHAT은 PIDS Tech. 팀이 만들고 관리하는 비공식 프로젝트입니
 | Hugging Face(`huggingface.co`) | 일반적인 HTTP 정보 | PO노트의 음성 인식 모델을 처음 받을 때. 음성은 이 기기 안에서만 처리합니다 |
 | arXiv·Semantic Scholar·Crossref·OpenAlex | 사용자가 찾는 논문 검색어·식별자 | 논문 열기·찾기를 쓸 때 |
 | 사용자가 연 웹사이트 | 일반적인 웹 브라우징 정보 | 앱 안의 브라우저로 사이트를 열 때 |
+| 대화에 쓰는 AI 서비스(POSTECH GenAI·Anthropic·OpenAI) | 주 모니터의 화면 이미지(줄인 것) | '컴퓨터 조작'(2.5, Windows, 기본 꺼짐)을 켜고 보낸 작업의 각 단계. 앱은 이미지를 저장하지 않습니다 |
 
 각 서비스는 받은 정보를 그 서비스의 정책에 따라 처리합니다(예: Anthropic, POSTECH GenAI). 모델 서비스에 보내기 싫은 내용은 보내지 마세요.
 'AI 실행 정책'의 Local Only를 켜면 모델 호출이 이 기기의 로컬 AI로만 갑니다.
