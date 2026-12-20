@@ -50,6 +50,7 @@ document reading and the built-in Office MCP servers:
 | Package | Purpose | License |
 |---|---|---|
 | pypdf | PDF text extraction | BSD-3-Clause |
+| segno | QR code for phone pairing (2.7) | BSD-3-Clause |
 | olefile | HWP 5.0 container reading | BSD-2-Clause |
 | openpyxl | Excel reading and writing | MIT |
 | python-docx | Word writing | MIT |

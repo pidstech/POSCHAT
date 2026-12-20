@@ -35,6 +35,7 @@ import ui_events
 import updates
 from adaptive_api import AdaptiveApi
 from voice_api import VoiceApi
+from remote_api import RemoteApi
 from app_core import ConfigMixin
 from browser_api import BrowserApi
 from code_agent import CodeAgentApi
@@ -228,7 +229,7 @@ def _installed_package_licenses():
     return sorted(items, key=lambda x: x["name"].lower())
 
 
-class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi, VoiceApi, ConfigMixin):
+class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi, VoiceApi, RemoteApi, ConfigMixin):
     """JS에서 호출하는 API. 밑줄로 시작하는 이름은 JS에 노출되지 않는다. '연결·도구' 창의 API는 WorkspaceApi,
     브라우저는 BrowserApi(1.13), 논문은 PaperApi(1.14), 코드 편집기는 CodeApi(1.15),
     Code 에이전트는 CodeAgentApi(1.16), 실험 기록은 LabApi(1.16), AI 실행 정책·로컬 AI는 AdaptiveApi(1.17),
@@ -337,6 +338,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         window = getattr(self, "_window", None)
         if window is not None:
             window.evaluate_js(f"window.onBackendEvent({json.dumps(event, ensure_ascii=False)})")
+        self._remote_publish(event)   # 2.7 휴대폰 연결: 같은 이벤트를 휴대폰에도
 
     def _open_url(self, url):
         """http(s) 주소나 있는 로컬 폴더만 연다. Windows os.startfile·macOS open·안드로이드 host.openPath 모두 https 주소를
@@ -1965,9 +1967,13 @@ def run_app():
         maximized=mode == "maximized", fullscreen=mode == "fullscreen",
     )
     bridge._track_window(window, mode)
+    import remote_api
+    remote_api.WEB = resource_dir() / "web"
+    bridge._remote_autostart()   # 2.7: 휴대폰 연결을 켜 두었으면 다시 띄운다
     try:
         webview.start(debug=os.environ.get("POSTECH_CHAT_DEBUG") == "1")
     finally:
+        bridge._remote_stop()
         bridge._events.stop()  # 창이 닫혔다: 더 보내지 않는다(보내는 중인 evaluate_js를 오래 기다리지 않는다)
         bridge.stop()  # 모든 채팅의 승인 대기·실행을 취소한다
         bridge._po_shutdown()

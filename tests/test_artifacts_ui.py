@@ -111,16 +111,18 @@ class ArtifactUiTests(unittest.TestCase):
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.add_init_script(self.init_script)
             page.goto(self.url)
-            page.wait_for_function("typeof openArtifact === 'function' && S.config")
+            page.wait_for_function("typeof openArtifact === 'function' && S.config && S.currentId")   # 앱이 시작하며 여는 대화가 끝난 뒤에
             try:
                 page.evaluate(f"openThread('{tid}')")
+                page.wait_for_timeout(300)
                 page.wait_for_selector(".artifact-card")
                 cards = page.locator(".artifact-card")
                 self.assertEqual(cards.count(), 3)   # v1, v2, svg (짧은 html 예시는 카드가 아님)
                 self.assertIn("버전 1/2", cards.nth(0).inner_text())
                 self.assertIn("버전 2/2", cards.nth(1).inner_text())
                 self.assertIn("그림", cards.nth(2).inner_text())
-                self.assertEqual(page.locator(".msg.assistant pre").count(), 1)   # 짧은 예시는 코드 블록 그대로
+                pres = page.locator(".msg.assistant pre")
+                self.assertEqual(pres.count(), 1, [pres.nth(i).evaluate("e => e.outerHTML.slice(0, 200)") for i in range(pres.count())])   # 짧은 예시는 코드 블록 그대로
                 self.assertTrue(page.is_hidden("#artifact-panel"))
                 # v1 열기: 격리된 틀
                 cards.nth(0).click()

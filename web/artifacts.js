@@ -158,6 +158,9 @@ async function saveArtifact() {
   if (!list) return;
   const a = list[ART.open.version - 1];
   const ext = { html: "html", svg: "svg", markdown: "md" }[a.type];
+  if (window.remoteSave) {   // 휴대폰 연결: 휴대폰에 내려받는다
+    return remoteSave(`${a.title}.${ext}`, a.content, { html: "text/html", svg: "image/svg+xml", markdown: "text/markdown" }[a.type]);
+  }
   const r = await api().artifact_save(`${a.title}.${ext}`, a.content);
   if (r.ok) toast(`저장했습니다: ${r.path}`);
   else if (r.error) toast(r.error);

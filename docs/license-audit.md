@@ -62,6 +62,7 @@ CI가 `python tools/license_check.py deps`로 설치된 버전의 메타데이�
 | pythonnet, clr_loader(Windows의 pywebview) | MIT | 예 | 예 | 예 |
 | pyobjc(macOS의 pywebview) | MIT | 예 | 예 | 예 |
 | pypdf, olefile, openpyxl, et-xmlfile | BSD-3-Clause, BSD-2-Clause, MIT, MIT | 예 | 예 | 예 |
+| segno(2.7 휴대폰 연결 QR) | BSD-3-Clause | 예 | 예 | 예 |
 | python-docx, python-pptx, lxml, Pillow, XlsxWriter, typing_extensions | MIT, MIT, BSD-3-Clause, MIT-CMU, BSD-2-Clause, PSF-2.0 | 예 | 예 | 예 |
 | numpy | BSD-3-Clause(+ 0BSD, MIT, Zlib, CC0 일부) | 예 | 예 | 예 |
 | sounddevice + PortAudio | MIT + MIT 계열 | 예 | 예 | 예 |

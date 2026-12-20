@@ -151,6 +151,21 @@ svg { width: 18px; height: 18px; flex: none; }
 
 /* ---------- 메인 ---------- */
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+/* 2.7 휴대폰 연결: 휴대폰 화면에서는 PC에서만 할 일을 숨긴다 */
+html.remote #btn-po, html.remote #btn-browser, html.remote #btn-paper, html.remote #btn-code, html.remote #btn-lab,
+html.remote #btn-research, html.remote #btn-auto, html.remote #btn-plugins, html.remote #btn-workspace, html.remote #btn-profile,
+html.remote #btn-memory, html.remote #btn-skills, html.remote #btn-mcp, html.remote #btn-settings, html.remote #btn-phone,
+html.remote #ws-chip, html.remote #btn-mic, html.remote #artifact-save { display: none !important; }
+#remote-pair { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: var(--bg, #fff); padding: 24px; }
+#remote-pair[hidden] { display: none; }
+.remote-pair-card { max-width: 360px; text-align: center; }
+.remote-pair-card p { color: var(--text-2, #555); line-height: 1.6; }
+.remote-spin { width: 28px; height: 28px; margin: 16px auto; border: 3px solid var(--border, #ddd); border-top-color: var(--brand, #c8102e);
+  border-radius: 50%; animation: remote-spin 0.9s linear infinite; }
+@keyframes remote-spin { to { transform: rotate(360deg); } }
+.phone-qr { display: grid; place-items: center; margin: 12px 0; }
+.phone-qr svg { width: 220px; height: 220px; }
+.phone-devices li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; }
 /* 2.7 아티팩트 패널 */
 #artifact-panel { width: 46%; min-width: 360px; max-width: 900px; display: flex; flex-direction: column;
   border-left: 1px solid var(--border); background: var(--bg); }
