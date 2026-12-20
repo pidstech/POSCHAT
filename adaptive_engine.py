@@ -27,6 +27,7 @@ import adaptive_gate
 import adaptive_router as router
 import connectors
 import local_ai
+import local_history
 import local_tools
 import quality_gate
 import telemetry
@@ -182,6 +183,15 @@ class LocalRuntime:
         self._cache = {}
         self._provider = None
         self._provider_key = None
+        self._ctx_high = {}   # 2.8: 모델마다 지금까지 쓴 가장 큰 문맥(줄이지 않는다 — 문맥이 바뀌면 Ollama가 모델을 다시 불러 캐시를 버린다)
+        self.summaries = local_history.Summaries(self.provider, lambda m: self._ctx_high.get(m, 0))   # 2.8: 긴 대화의 메시지 요약(뒤에서 만든다)
+
+    def sticky_ctx(self, model, num_ctx, cap):
+        """한 번 키운 문맥은 이 실행 동안 유지한다(짧은 요청이 와도 줄여서 모델을 다시 불러오지 않게)."""
+        with self._lock:
+            high = min(max(int(self._ctx_high.get(model) or 0), int(num_ctx)), int(cap or num_ctx))
+            self._ctx_high[model] = high
+            return high
 
     def provider(self):
         local = settings(self._config())["local"]
@@ -407,6 +417,8 @@ class AdaptiveEngine:
         except Exception:
             cap = base_ctx
         num_ctx, room = plan_context(router.estimate_tokens(prompt), n_images, base_ctx, cap)
+        if hasattr(self.runtime, "sticky_ctx"):
+            num_ctx = self.runtime.sticky_ctx(model, num_ctx, cap)
         measure = None
         if squeeze < 1.0:   # 어림이 빗나갔다: 가장 큰 문맥으로, 글자 1개 = 토큰 1개로 세어 확실히 줄인다
             num_ctx = cap
@@ -543,7 +555,17 @@ class AdaptiveEngine:
 
                 prompt = web_answer.insert(prompt, block)
                 record["web"] = True
-        return self._run_local(prompt, purpose, a, route, record, on_delta, images, started)
+        summaries = getattr(self.runtime, "summaries", None)
+        todo = []
+        if summaries is not None:
+            # 2.8: 로컬로 가는 요청의 긴 [이전 대화]는 오래된 메시지를 요약으로 바꾼다(요약은 답을 끝낸 뒤 뒤에서 만든다)
+            prompt, n, todo = local_history.compress(prompt, summaries)
+            if n:
+                record["compressed"] = n
+        text = self._run_local(prompt, purpose, a, route, record, on_delta, images, started)
+        if summaries is not None and purpose in ("chat", "agent_final") and not self.cancelled():
+            summaries.schedule(route.model, todo + local_history.recent_contents(prompt) + [task_text or "", text or ""])
+        return text
 
     def _route(self, a, purpose="chat"):
         local, why_not = self.runtime.candidate(self.s["local"].get("default_model")) if local_ai.SUPPORTED else (None, "")

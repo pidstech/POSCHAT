@@ -107,6 +107,7 @@ Releases의 `POSCHAT-linux-x86_64.AppImage`를 받습니다. x86_64(64비트 Int
 | Lab(실험 기록·비교·AI 분석) | 왼쪽 위 **Lab**. 실험·Run, 승인 실행, 재현성 기록, 결과 가져오기, 지표·그래프·비교, AI 분석 ([사용법](docs/lab-guide.md), 1.16) |
 | 브라우저 에이전트 | 브라우저를 연 채 에이전트에게 웹 작업을 맡기면 페이지를 직접 조작합니다. 브라우저 막대에서 일시정지·멈춤 ([보안](docs/browser-agent-security.md), 1.16) |
 | 컴퓨터 조작 (Windows) | 에이전트가 화면을 보고 마우스·키보드로 다른 프로그램을 다룹니다. 기본 꺼짐, 묻지 않고 실행, Ctrl+Alt+Esc로 멈춤. 2.6부터 이미지를 읽는 로컬 모델도 조작(화면이 PC 밖으로 안 나감) ([설명·보안](docs/desktop-agent.md), 2.5) |
+| 로컬 모델 검색·도구·긴 대화 | 채팅에서 최신 정보 질문이면 앱이 웹을 찾아 붙여 로컬 모델이 출처와 함께 답함, 에이전트 단계는 Ollama 도구 호출로, 긴 대화는 오래된 메시지를 요약해 빠르게 (2.8) |
 | Mamba 계열 로컬 모델 | 간편 설정에서 Granite 4.0(IBM, 한국어)·Nemotron 3 Nano(NVIDIA) 하이브리드 Mamba 모델 선택. 긴 문서·긴 대화에 메모리가 덜 듦 (2.7) |
 | 아티팩트 | AI가 만든 웹페이지·앱·차트(HTML)·그림(SVG)·문서를 대화 옆 패널에서 바로 실행·미리보기. 고쳐 달라고 하면 새 버전, 코드 보기·복사·파일로 저장. 격리된 틀에서 돌아 앱·네트워크에 닿지 못함 (2.7) |
 | 음성 입출력 | 입력창의 **마이크**로 말하면 글로 들어가고(말을 마치면 저절로 끝, '말한 뒤 바로 보내기' 선택), **스피커**를 켜면 새 답변을 소리로 읽습니다. 답변마다 **소리로 읽기**. 인식·읽기 모두 이 PC 안에서(PO노트 음성 인식 모델·OS 음성) (**설정 → 음성 입출력**, 2.6) |
@@ -221,13 +222,21 @@ poschat "이 폴더의 README를 요약해줘"      # 한 번 실행하고 답�
 git diff | poschat "커밋 메시지 써줘"      # 표준 입력을 질문에 붙임
 poschat --chat "질문"                  # 에이전트 없이 채팅만
 poschat --mode auto_edit "테스트 고쳐줘"  # 수정은 바로, 명령은 묻기
+poschat -c                             # 2.8: 이 폴더의 마지막 세션 이어 하기 (-r <ID>로 골라서)
+poschat "@src/app.py 이 파일 설명해 줘"   # 2.8: @경로로 파일 내용 붙이기
+poschat --allow 'run:pytest*' "테스트 고쳐줘"           # 2.8: 이 명령은 묻지 않고 실행
+poschat -p --output-format json "버그 찾아 줘" | jq .result   # 2.8: 스크립트·CI용 JSON
 ```
 
 - 옵션: `-m <모델>`(앱에서 고를 수 있는 모델, `auto`, `local:<이름>`), `-C <폴더>`(작업 폴더), `--mode plan|ask|auto_edit`(기본 `ask`: 수정·명령 매번 묻기, `plan`: 읽기만), `-v`(도구 단계의 diff·출력을 모두), `--no-color`, `--version`.
+- 2.8 옵션: `-c`/`--continue`(이 작업 폴더의 마지막 세션), `-r`/`--resume <ID 앞부분>`, `--no-session`(저장 안 함), `-p`/`--print`(한 번 실행), `--output-format text|json|stream-json`(json: `result`·`is_error`·`session_id`·`model`·`duration_ms`·`tools`, stream-json: 도구 단계마다 한 줄 + 마지막 `result`), `--allow <규칙>`·`--deny <규칙>`(여러 번), `--max-steps N`.
+- 권한 규칙(2.8): `run:<명령 패턴>`, `edit:<경로 패턴>`, `web:<주소 패턴>`(`*`·`?` 패턴, deny가 allow보다 앞섬). 지우기·네트워크 같은 위험한 명령과 저절로 실행되는 설정 파일은 allow 규칙이 있어도 묻습니다. 사용자 공통 규칙은 앱 데이터 폴더의 `cli_settings.json`, 프로젝트 규칙은 작업 폴더의 `.poschat/settings.json`(`{"permissions": {"allow": [...], "deny": [...]}}`)에 둡니다. 프로젝트 파일의 allow는 남이 만든 저장소일 수 있어 처음 한 번 믿을지 묻고, 파일이 바뀌면 다시 묻습니다(터미널이 없으면 쓰지 않음).
+- 세션(2.8): 요청을 마칠 때마다 앱 데이터 폴더의 `cli_sessions/`에 저장합니다(최근 200개). 대화형 `/resume`으로 목록을 보고 `/resume <번호|ID>`로 이어 합니다.
 - 파일 수정은 diff를, 명령은 명령 줄을 보여 주고 `y`(예)·`a`(이번 세션 동안 허용)·`n`(아니오)으로 묻습니다. 표준 입력이 파이프여도 터미널에서 묻고, 터미널이 없으면 거부합니다.
 - 답은 표준 출력, 진행 상황·도구 단계·승인 질문은 표준 오류로 씁니다(`poschat "…" > answer.md`로 답만 저장).
-- 대화형 명령: `/model [ID]`, `/mode [plan|ask|auto_edit]`, `/chat`·`/agent`, `/skills`(`/<스킬 이름> [요청]`으로 실행), `/init`, `/memory`, `/mcp`, `/clear`, `/help`, `/exit`. 줄 끝 `\`로 여러 줄 입력, 작업 중 Ctrl+C는 그 작업만 멈춥니다.
-- CLI 대화는 앱의 대화 목록에 넣지 않습니다(그 실행 동안만 이어집니다).
+- 대화형 명령: `/model [ID]`, `/mode [plan|ask|auto_edit]`, `/chat`·`/agent`, `/skills`(`/<스킬 이름> [요청]`으로 실행), `/init`, `/memory`, `/mcp`, `/clear`, `/help`, `/exit`, 2.8: `/status`, `/resume`, `/compact [지시]`(지난 대화를 요약해 문맥 줄이기), `/diff`(git 변경), `/allow`·`/deny <규칙>`. 줄 끝 `\`로 여러 줄 입력, `@경로`로 파일 내용 첨부(PDF·Word·한글도), Tab으로 명령·스킬·`@경로` 채우기, 작업 중 Ctrl+C는 그 작업만 멈춥니다.
+- 프로젝트 지침: 작업 폴더의 `INIT.md`, 없으면 `AGENTS.md`·`CLAUDE.md`를 읽습니다(2.8, 앱의 에이전트도 같음).
+- CLI 대화는 앱의 대화 목록에 넣지 않습니다(CLI 세션으로 따로 저장).
 - 종료 코드: 0 성공, 1 오류, 2 사용법·키 없음, 130 Ctrl+C.
 
 ### 모델과 스트리밍

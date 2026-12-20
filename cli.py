@@ -6,6 +6,8 @@
     poschat "질문"                  한 번 실행하고 답만 출력
     git diff | poschat "커밋 메시지"  표준 입력을 질문에 붙여 한 번 실행
     poschat --chat "질문"           에이전트 없이 채팅만
+    poschat -c                      이 폴더의 마지막 세션 이어 하기(2.8, -r <id>로 골라서)
+    poschat -p "질문" --output-format json   스크립트·CI용(답·도구 단계·시간을 JSON으로, stream-json은 한 줄씩)
 
 - 엔진은 앱과 같다: 에이전트 모드는 code_agent.CodeAgent(Code 화면의 에이전트), 채팅은 agent.Agent.
   설정·API 키·모델·MCP·스킬·메모리는 앱의 데이터 폴더(storage.APP_DIR)를 그대로 쓴다.
@@ -14,15 +16,21 @@
 - 파일 수정·명령 실행은 터미널에서 y/n으로 묻는다. 표준 입력이 파이프면 터미널(/dev/tty, Windows는 CON)에서 묻고,
   터미널이 없으면 거부한다.
 - 에이전트는 작업 스레드에서 돌고, 승인 질문과 Ctrl+C는 메인 스레드가 받는다(Ctrl+C는 지금 작업만 멈춘다).
+- 2.8: 세션 저장·이어 하기, 권한 규칙(--allow·--deny·.poschat/settings.json), @파일 첨부, /compact·/status·/diff·/resume,
+  Tab 자동완성, --output-format json|stream-json. 보조 코드는 cli_support.py.
 """
 import argparse
+import json
 import os
+import subprocess
+import time
 import queue
 import sys
 import threading
 from pathlib import Path
 
 import app_core
+import cli_support
 import code_runner
 import connectors
 import storage
@@ -36,6 +44,8 @@ MODE_LABELS = {"plan": "계획(읽기만)", "ask": "매번 묻기", "auto_edit":
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 130
 DETAIL_LINES = 12      # 도구 단계의 자세한 내용(diff·출력)을 몇 줄까지 보일지(-v면 전부)
 MAX_STDIN = 400_000    # 표준 입력으로 받는 글의 상한(글자)
+OUTPUT_FORMATS = ("text", "json", "stream-json")
+COMPACT_KEEP = 2       # /compact 뒤에도 그대로 둘 최근 메시지 수
 
 HELP_TEXT = """명령
   /help                 이 도움말
@@ -49,8 +59,15 @@ HELP_TEXT = """명령
   /init                 작업 폴더를 살펴 INIT.md 만들기
   /memory               메모리(memory.md) 보기
   /mcp                  MCP 서버 목록
+  /status               모델·모드·작업 폴더·세션·권한 규칙
+  /resume [번호|ID]     지난 세션 목록 / 이어 하기
+  /compact [지시]       지난 대화를 요약해 문맥을 줄이기
+  /diff                 작업 폴더의 git 변경(diff) 보기
+  /allow 규칙, /deny 규칙
+                        이번 세션의 권한 규칙 더하기 (예: /allow run:pytest*)
 입력
   줄 끝에 \\ 를 쓰면 다음 줄로 이어서 입력합니다.
+  @경로 로 파일 내용을 요청에 붙입니다 (예: @src/app.py 설명해 줘). Tab으로 명령·경로를 채웁니다.
   작업 중 Ctrl+C는 지금 작업만 멈춥니다."""
 
 
@@ -70,6 +87,15 @@ class Printer:
         self._lock = threading.RLock()
         self._answer = ""         # 이번 답에서 표준 출력에 이미 쓴 글
         self._answer_open = False
+        self.format = "text"      # 2.8: json·stream-json이면 표준 출력에는 JSON만 쓴다
+        self.events = []          # json 출력용 도구 단계 기록
+
+    def emit(self, obj):
+        """stream-json: 사건 하나를 표준 출력에 한 줄 JSON으로."""
+        if self.format == "stream-json":
+            with self._lock:
+                self.out.write(json.dumps(obj, ensure_ascii=False) + "\n")
+                self.out.flush()
 
     def paint(self, text, code):
         return f"\033[{code}m{text}\033[0m" if self.color else text
@@ -109,6 +135,9 @@ class Printer:
         self.note("오류: " + str(text), "31")
 
     def tool(self, summary, detail=""):
+        if self.format != "text":
+            self.events.append({"type": "tool", "summary": str(summary), "detail": str(detail or "")[:4000]})
+            self.emit(self.events[-1])
         with self._lock:
             self._clear_status()
             self._end_answer_line()
@@ -154,6 +183,8 @@ class Printer:
         return shown
 
     def answer_delta(self, text):
+        if self.format != "text":
+            return
         with self._lock:
             shown = self._visible(text).lstrip("\n")
             if not shown.startswith(self._answer) or len(shown) == len(self._answer):
@@ -165,6 +196,8 @@ class Printer:
             self._answer_open = True
 
     def answer_final(self, text):
+        if self.format != "text":
+            return
         with self._lock:
             self._clear_status()
             shown = self._visible(text).strip("\n")
@@ -250,7 +283,8 @@ class ConfirmRequest:
 class Session(ConfigMixin, AdaptiveApi):
     """CLI 한 번 실행 동안의 상태: 설정, 작업 폴더, 모드, 모델, 대화 기록, '이번 세션 동안 허용'."""
 
-    def __init__(self, config, workspace=None, chat_only=False, mode="ask", model=None, printer=None, asker=None):
+    def __init__(self, config, workspace=None, chat_only=False, mode="ask", model=None, printer=None, asker=None,
+                 rules=None, store=None, max_steps=0, save=True):
         self._config = config
         self._lock = threading.RLock()
         self.workspace = Path(workspace).resolve() if workspace else Path.cwd()
@@ -268,6 +302,35 @@ class Session(ConfigMixin, AdaptiveApi):
         self._mcp = None
         self._streamed_runs = set()
         self._approved = ""       # 방금 승인한 내용(diff) — 적용 단계에서 같은 diff를 다시 보이지 않는다
+        # 2.8
+        self.rules = rules or cli_support.Rules()
+        self.store = store or cli_support.SessionStore()
+        self.sid = cli_support.SessionStore.new_id()
+        self.created = time.time()
+        self.max_steps = int(max_steps or 0)
+        self.save_sessions = bool(save)
+
+    # -- 세션 저장·이어 하기 (2.8) --
+
+    def save(self):
+        if not self.save_sessions or not self.history:
+            return
+        try:
+            self.store.save(self.sid, {"workspace": str(self.workspace), "chat_only": self.chat_only, "mode": self.mode,
+                                       "model": self.thread.get("model") or "", "title": cli_support.title_of(self.history),
+                                       "created": self.created, "history": self.history})
+        except (OSError, ValueError) as e:
+            self.printer.note(f"세션을 저장하지 못했습니다: {e}", "33")
+
+    def restore(self, data):
+        self.sid = data["id"]
+        self.created = data.get("created") or time.time()
+        self.history = list(data.get("history") or [])
+        if data.get("model") and self.model_ok(data["model"]):
+            self.thread["model"] = data["model"]
+        if data.get("mode") in MODES:
+            self.mode = data["mode"]
+        self.chat_only = bool(data.get("chat_only"))
 
     # -- 모델 --
 
@@ -311,7 +374,15 @@ class Session(ConfigMixin, AdaptiveApi):
         """에이전트 스레드에서 부른다. 메인 스레드가 터미널에서 묻고 답을 돌려준다."""
         if self._cancel.is_set():
             return False
+        verdict, rule = self.rules.decide(kind, title, detail)
+        if verdict == "deny":
+            self.printer.note(f"규칙으로 거부했습니다({rule}): {title}", "33")
+            return False
         if self._auto(kind):
+            return True
+        if verdict == "allow":
+            self.printer.note(f"규칙으로 허용했습니다({rule}): {title}")
+            self._approved = str(detail or "")
             return True
         req = ConfirmRequest(kind, title, detail, kind not in connectors.ALWAYS_ASK)
         self._requests.put(req)
@@ -390,6 +461,7 @@ class Session(ConfigMixin, AdaptiveApi):
         answer = result.get("answer") or ""
         self.history.append(storage.make_message("user", task))
         self.history.append(storage.make_message("assistant", answer))
+        self.save()
         return answer
 
     def _agent_kwargs(self, area):
@@ -443,7 +515,7 @@ class Session(ConfigMixin, AdaptiveApi):
 
     def _work(self, task, forced, attached):
         if self.chat_only:
-            agent = Agent(workspace=None, agent_mode=False, max_steps=int(self._config.get("max_steps", 25)),
+            agent = Agent(workspace=None, agent_mode=False, max_steps=self.max_steps or int(self._config.get("max_steps", 25)),
                           mcp=None, on_delta=self.printer.answer_delta, **self._agent_kwargs("chat"))
             return agent.run(self.history, task, forced, attached)
 
@@ -453,13 +525,48 @@ class Session(ConfigMixin, AdaptiveApi):
         use_mcp = self.mode != "plan" and not app_core.tools_blocked(self._config)
         agent = CodeAgent(
             workspace=self.workspace, agent_mode=True,
-            max_steps=int((self._config.get("code") or {}).get("agent_max_steps") or 40),
+            max_steps=self.max_steps or int((self._config.get("code") or {}).get("agent_max_steps") or 40),
             mcp=(lambda: manager.ensure(self._config, str(self.workspace), self.printer.status)) if use_mcp else None,
             on_delta=None, browser=None, paper=None, review=None,
             runner=self.runner(), on_plan=None, mode=self.mode,
             project_note="터미널(POSCHAT CLI)에서 일합니다. 사용자는 답을 터미널에서 읽습니다.",
             **self._agent_kwargs("code_agent"))
         return agent.run(self.history, task, forced, attached)
+
+    # -- 문맥 줄이기·변경 보기 (2.8) --
+
+    def compact(self, instruction=""):
+        """지난 대화를 모델로 요약해 기록을 [요약 + 최근 COMPACT_KEEP개]로 바꾼다. 줄인 메시지 수."""
+        old = self.history[:-COMPACT_KEEP] if len(self.history) > COMPACT_KEEP else []
+        if not old:
+            return 0
+        problem = self.key_problem()
+        if problem:
+            raise SessionError(problem)
+        transcript = "\n\n".join(f"{'사용자' if m['role'] == 'user' else '어시스턴트'}: {m['content']}" for m in old)
+        prompt = ("다음 대화를 이어서 일할 수 있게 요약하세요. 사용자의 목표, 정한 결정, 바꾼 파일과 그 이유, 남은 일, 중요한 사실(경로·명령·오류)을 "
+                  "빠짐없이 짧은 글머리표로 쓰세요. 인사말은 쓰지 마세요." + (f"\n특히: {instruction}" if instruction else "")
+                  + "\n\n[대화]\n" + transcript[-120_000:])
+        agent = Agent(workspace=None, agent_mode=False, max_steps=1, mcp=None, on_delta=None, **self._agent_kwargs("chat"))
+        self.printer.status("지난 대화를 요약하는 중…")
+        summary = agent._ask(prompt, purpose="chat").strip()
+        if not summary:
+            raise SessionError("요약을 받지 못했습니다.")
+        keep = self.history[len(old):]
+        self.history = [storage.make_message("user", "(앞의 대화는 아래처럼 요약했습니다.)"),
+                        storage.make_message("assistant", "[이전 대화 요약]\n" + summary)] + keep
+        self.save()
+        return len(old)
+
+    def git_diff(self):
+        try:
+            r = subprocess.run(["git", "-C", str(self.workspace), "diff", "HEAD", "--stat", "--patch", "--no-color"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise SessionError(f"git을 실행하지 못했습니다: {e}")
+        if r.returncode != 0:
+            raise SessionError((r.stderr or "git 저장소가 아닙니다.").strip()[:300])
+        return r.stdout
 
     # -- 슬래시 명령 --
 
@@ -561,6 +668,64 @@ def handle_command(session, text):
             state = "켜짐" if spec.get("enabled") else "꺼짐"
             p.note(f"  {name}  " + p.paint(f"{state} · {str(spec.get('description') or '')[:80]}", "2"), "0")
         p.note(f"서버 설정: {storage.MCP_PATH}")
+    elif cmd == "status":
+        p.note(f"모델 {session.current_model()} · {'채팅만' if session.chat_only else MODE_LABELS[session.mode]}", "0")
+        p.note(f"작업 폴더 {session.workspace}", "0")
+        chars = sum(len(str(m.get('content') or '')) for m in session.history)
+        p.note(f"세션 {session.sid} · 메시지 {len(session.history)}개(약 {chars:,}자)"
+               + ("" if session.save_sessions else " · 저장 안 함"), "0")
+        rules = session.rules.describe()
+        p.note("권한 규칙: " + (", ".join(rules) if rules else "없음"), "0")
+    elif cmd in ("resume", "sessions"):
+        if rest:
+            data = session.store.find(rest, str(session.workspace))
+            if not data:
+                p.error(f"세션을 찾지 못했습니다: {rest}")
+            else:
+                session.restore(data)
+                p.note(f"세션 {session.sid}을(를) 이어 합니다 · 메시지 {len(session.history)}개 · {data.get('title', '')}")
+        else:
+            items = session.store.list(str(session.workspace), 15)
+            if not items:
+                p.note("이 작업 폴더의 지난 세션이 없습니다.")
+            for i, d in enumerate(items, 1):
+                when = time.strftime("%m-%d %H:%M", time.localtime(d.get("updated", 0)))
+                p.note(f"  {i:>2}. {d['id']}  {when}  " + p.paint(f"{d.get('title') or '(제목 없음)'} · {len(d.get('history') or [])}개", "2"), "0")
+            if items:
+                p.note("/resume <번호|ID>로 이어 합니다.")
+    elif cmd == "compact":
+        try:
+            n = session.compact(rest)
+        except SessionError as e:
+            p.error(e)
+        else:
+            p.note(f"지난 메시지 {n}개를 요약으로 줄였습니다." if n else "줄일 대화가 없습니다.")
+    elif cmd == "diff":
+        if session.chat_only:
+            p.error("/diff는 에이전트 모드에서 씁니다(/agent).")
+        else:
+            try:
+                text = session.git_diff()
+            except SessionError as e:
+                p.error(e)
+            else:
+                if not text.strip():
+                    p.note("바뀐 것이 없습니다(git diff HEAD).")
+                else:
+                    for line in text.splitlines():
+                        p.err.write(p._detail_line(line) if line[:1] in "+-@" else line)
+                        p.err.write("\n")
+                    p.err.flush()
+    elif cmd in ("allow", "deny"):
+        if not rest:
+            p.note("예: /allow run:pytest*  /deny edit:secrets/**  (/status로 지금 규칙 보기)")
+        else:
+            try:
+                session.rules.extend(*(([rest], ()) if cmd == "allow" else ((), [rest])))
+            except ValueError as e:
+                p.error(e)
+            else:
+                p.note(f"이번 세션 규칙에 더했습니다: {'허용' if cmd == 'allow' else '거부'} {rest}")
     elif cmd == "init":
         if session.chat_only:
             p.error("/init은 에이전트 모드에서 씁니다(/agent).")
@@ -576,7 +741,7 @@ def handle_command(session, text):
 
 
 def interactive(session):
-    _setup_readline()
+    _setup_readline(session)
     _banner(session)
     while True:
         try:
@@ -598,6 +763,7 @@ def interactive(session):
             if action == "handled":
                 continue
             text = task
+        text = _with_mentions(session, text)
         try:
             answer = session.run(text, forced)
         except SessionError as e:
@@ -608,11 +774,57 @@ def interactive(session):
             session.printer.note("")
 
 
-def _setup_readline():
+def _with_mentions(session, text):
+    text, used = cli_support.expand_mentions(text, session.workspace)
+    if used:
+        session.printer.note("붙인 파일: " + ", ".join(used))
+    return text
+
+
+COMMANDS = ("help", "exit", "quit", "clear", "model", "mode", "chat", "agent", "skills", "init", "memory", "mcp",
+            "status", "resume", "compact", "diff", "allow", "deny")
+
+
+def completions(session, line, text):
+    """Tab 자동완성 후보. line은 지금까지의 줄, text는 채울 낱말."""
+    if line.lstrip().startswith("/") and " " not in line.lstrip():
+        names = list(COMMANDS) + sorted(session.skills())
+        return ["/" + n for n in names if ("/" + n).startswith(text)]
+    if line.lstrip().startswith(("/mode ",)):
+        return [m for m in MODES if m.startswith(text)]
+    if text.startswith("@"):
+        base = Path(session.workspace)
+        rel = text[1:]
+        folder, _, stem = rel.rpartition("/")
+        try:
+            entries = sorted((base / folder).iterdir()) if (base / folder).is_dir() else []
+        except OSError:
+            entries = []
+        out = []
+        for e in entries:
+            if e.name.startswith(".") and not stem.startswith("."):
+                continue
+            if e.name.startswith(stem):
+                out.append("@" + (f"{folder}/" if folder else "") + e.name + ("/" if e.is_dir() else ""))
+        return out[:200]
+    return []
+
+
+def _setup_readline(session=None):
     try:
         import readline
     except ImportError:   # Windows: 콘솔 자체 줄 편집을 쓴다
         return
+    if session is not None:
+        def complete(text, state):
+            try:
+                options = completions(session, readline.get_line_buffer(), text)
+            except Exception:
+                options = []
+            return options[state] if state < len(options) else None
+        readline.set_completer(complete)
+        readline.set_completer_delims(" \t\n")
+        readline.parse_and_bind("bind ^I rl_complete" if "libedit" in (readline.__doc__ or "") else "tab: complete")
     path = storage.APP_DIR / "cli_history"
     try:
         readline.read_history_file(str(path))
@@ -641,6 +853,17 @@ def build_parser():
     parser.add_argument("--chat", action="store_true", help="에이전트 없이 채팅만(파일·명령 도구를 쓰지 않음)")
     parser.add_argument("--mode", choices=MODES, default="ask",
                         help="권한 모드: plan(읽기만), ask(수정·명령 매번 묻기, 기본), auto_edit(수정은 바로, 명령은 묻기)")
+    parser.add_argument("-p", "--print", dest="print_mode", action="store_true",
+                        help="한 번 실행하고 끝(질문이 없으면 표준 입력을 질문으로). 스크립트·CI용")
+    parser.add_argument("--output-format", choices=OUTPUT_FORMATS, default="text",
+                        help="한 번 실행의 출력: text(답만), json(답·도구 단계·시간), stream-json(사건마다 한 줄 JSON)")
+    parser.add_argument("-c", "--continue", dest="cont", action="store_true", help="이 작업 폴더의 마지막 세션 이어 하기")
+    parser.add_argument("-r", "--resume", metavar="ID", help="세션 이어 하기(ID 앞부분)")
+    parser.add_argument("--no-session", action="store_true", help="세션을 저장하지 않기")
+    parser.add_argument("--allow", action="append", default=[], metavar="규칙",
+                        help="묻지 않고 허용할 승인(여러 번): run:<명령 패턴>, edit:<경로 패턴>, web:<주소 패턴>. 예: --allow 'run:pytest*'")
+    parser.add_argument("--deny", action="append", default=[], metavar="규칙", help="묻지 않고 거부할 승인(여러 번, allow보다 앞섬)")
+    parser.add_argument("--max-steps", type=int, default=0, help="에이전트 단계 수 상한(기본: 앱 설정)")
     parser.add_argument("-v", "--verbose", action="store_true", help="도구 단계의 자세한 내용(diff·출력)을 모두 보이기")
     parser.add_argument("--no-color", action="store_true", help="색 쓰지 않기")
     parser.add_argument("--version", action="version", version=f"POSCHAT {APP_VERSION}")
@@ -669,13 +892,37 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
         printer.error(f"작업 폴더가 없습니다: {workspace}")
         return EXIT_USAGE
 
+    printer.format = args.output_format
     storage.ensure_dirs()
     config = storage.load_config()
+    asker = Asker(stdin, printer)
+
+    def ask_trust(allow):
+        if not asker.available():
+            return False
+        printer.note("이 폴더의 .poschat/settings.json이 묻지 않고 허용할 규칙을 정해 두었습니다:\n  " + "\n  ".join(allow), "33")
+        line = asker.ask(printer.paint("  이 프로젝트 설정을 믿고 쓸까요? (파일이 바뀌면 다시 묻습니다) [y/N] > ", "33"))
+        return (line or "").strip().lower() in ("y", "yes", "예", "ㅛ")
+
+    try:
+        rules = cli_support.load_rules(workspace, args.allow, args.deny, ask_trust, printer.note)
+    except ValueError as e:
+        printer.error(e)
+        return EXIT_USAGE
     session = Session(config, workspace, chat_only=args.chat, mode=args.mode, model=args.model,
-                      printer=printer, asker=Asker(stdin, printer))
+                      printer=printer, asker=asker, rules=rules, max_steps=args.max_steps, save=not args.no_session)
     if args.model and not session.model_ok(args.model):
         printer.error(f"고를 수 없는 모델입니다: {args.model}. 대화형에서 /model로 목록을 볼 수 있습니다.")
         return EXIT_USAGE
+    if args.cont or args.resume:
+        data = session.store.find(args.resume, None) if args.resume else session.store.latest(str(session.workspace))
+        if not data:
+            printer.error("이어 할 세션이 없습니다." if args.cont else f"세션을 찾지 못했습니다: {args.resume}")
+            return EXIT_USAGE
+        session.restore(data)
+        if args.model:
+            session.thread["model"] = args.model
+        printer.note(f"세션 {session.sid}을(를) 이어 합니다 · 메시지 {len(session.history)}개")
 
     try:
         return _run(args, session, stdin, printer)
@@ -686,6 +933,9 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
 def _run(args, session, stdin, printer):
     question = " ".join(args.prompt).strip()
     piped = _stdin_text(stdin)
+    if not question and not piped and (args.print_mode or args.output_format != "text"):
+        printer.error("질문이 없습니다. poschat -p \"질문\" 또는 파이프로 입력을 주세요.")
+        return EXIT_USAGE
     if not question and not piped:
         if not _isatty(stdin):
             printer.error("질문이 없습니다. poschat \"질문\" 또는 파이프로 입력을 주세요.")
@@ -700,15 +950,33 @@ def _run(args, session, stdin, printer):
         task = f"{question}\n\n[입력]\n{piped.rstrip()}" if question else piped.rstrip()
     else:
         task = question
+    task = _with_mentions(session, task)
+    started = time.monotonic()
+    error, code = "", EXIT_OK
     try:
         answer = session.run(task)
     except SessionError as e:
-        printer.error(e)
-        return EXIT_USAGE if session.key_problem() else EXIT_ERROR
-    if answer is None:
-        return EXIT_INTERRUPTED
-    printer.answer_final(answer)
-    return EXIT_OK
+        answer, error = None, str(e)
+        code = EXIT_USAGE if session.key_problem() else EXIT_ERROR
+        if args.output_format == "text":
+            printer.error(e)
+            return code
+    if answer is None and not error:
+        code = EXIT_INTERRUPTED
+    if args.output_format == "text":
+        if answer is not None:
+            printer.answer_final(answer)
+        return code
+    result = {"type": "result", "is_error": code != EXIT_OK, "result": answer or "", "error": error or ("멈춤" if code == EXIT_INTERRUPTED else ""),
+              "session_id": session.sid if session.save_sessions else None, "model": session.current_model(),
+              "duration_ms": int((time.monotonic() - started) * 1000), "exit_code": code}
+    if args.output_format == "json":
+        result["tools"] = [e["summary"] for e in printer.events]
+        printer.out.write(json.dumps(result, ensure_ascii=False) + "\n")
+        printer.out.flush()
+    else:
+        printer.emit(result)
+    return code
 
 
 def run(argv=None):
