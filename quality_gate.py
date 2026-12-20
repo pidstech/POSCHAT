@@ -25,7 +25,7 @@ QUOTE_RE = re.compile(r"[\"“”'‘’「『]([^\"“”'‘’」』\n]{12,20
 PAGE_RE = re.compile(r"(?i)\b(?:p|pp|page)\.?\s*(\d{1,4})(?:\s*[-–~]\s*(\d{1,4}))?|(\d{1,4})\s*쪽")
 NUM_RE = re.compile(r"(?<![\w.])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(%|ms|s|초|배|dB|Hz|kHz|MHz|GHz|nm|mm|cm|m|kg|g|V|mV|A|mA|W|mW|bit|비트|개|명|회)?")
 ESTIMATE_RE = re.compile(r"(추정|어림|대략|약\s|예상|가정|approximately|estimate)")
-CODE_BLOCK = re.compile(r"```([A-Za-z0-9_+\-]*)\n(.*?)```", re.S)
+CODE_BLOCK = re.compile(r"```([A-Za-z0-9_+\-]*)[^\n`]*\n(.*?)```", re.S)   # 2.7: 정보 줄(```html artifact title="…")도
 AGENT_ACTIONS = {"list", "read", "search", "write", "edit", "run", "done", "recall", "skill", "mcp", "browser_read",
                  "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_select", "browser_scroll",
                  "browser_wait", "browser_extract", "browser_screenshot", "browser_back", "browser_forward", "browser_refresh",

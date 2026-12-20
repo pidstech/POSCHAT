@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Beomjoon Kim
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Auto 판정 측정
+
+# 2.7: Auto 판정(adaptive_gate) 후보 모델을 실제 Ollama로 잰다(GitHub CPU 머신 = GPU 없는 노트북에 가까운 조건).
+# - 자연스러운 요청 134개(tools/gate_eval_data.py)의 라우팅 정확도·wrong_local·작업 정확도, JSON 성공률, 판정 시간
+# - 지금 라우터(규칙+글자 분류)와 비교. 결과는 작업 요약과 gate-eval-* 결과물에 남는다.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - adaptive_gate.py
+      - adaptive_router.py
+      - tools/gate_eval.py
+      - tools/gate_eval_data.py
+      - .github/workflows/gate-eval.yml
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ["qwen3.5:0.8b", "qwen3.5:2b", "qwen3.5:4b"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Install Ollama and pull model
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 2; done
+          ollama pull "${{ matrix.model }}"
+          ollama --version
+
+      - name: Measure
+        shell: bash
+        run: |
+          safe=$(echo "${{ matrix.model }}" | tr ':' '-')
+          python tools/gate_eval.py --model "${{ matrix.model }}" --out "gate-eval-$safe.json" 2>&1 | tee gate-eval.txt
+          test "${PIPESTATUS[0]}" = 0
+          { echo '### ${{ matrix.model }}'; echo '```'; cat gate-eval.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-eval-${{ strategy.job-index }}
+          path: gate-eval-*.json

@@ -90,6 +90,7 @@ function routeBadge(route) {
       `(입력 약 ${c.frontier_tokens_est} 토큰, 대화 전체면 약 ${c.full_tokens_est} 토큰 — 추정)`]);
   }
   if (route.escalated) rows.push(["승격 이유", route.escalation_reason || "-"]);
+  if (route.judge) rows.push(["판정", `이 PC의 ${route.judge.model}이(가) 요청 종류를 판정 (${route.judge.ms}ms)`]);
   if (route.trimmed) rows.push(["문맥", `로컬 모델의 문맥 한도 때문에 앞선 대화·기록 ${route.trimmed.toLocaleString()}자를 생략했습니다`]);
   if (route.escalation_error) rows.push(["승격 실패", route.escalation_error]);
   const dev = !!(S.config || {}).developer_mode;
@@ -553,12 +554,21 @@ async function showLocalSetup() {
     const tags = [o.recommended ? h("span", { class: "setup-tag rec" }, "추천") : null,
       o.installed ? h("span", { class: "setup-tag have" }, "받아 둠") : null,
       !o.fits ? h("span", { class: "setup-tag warn" }, "이 PC에는 느릴 수 있음") : null,
-      !o.disk_ok ? h("span", { class: "setup-tag warn" }, "디스크 부족") : null];
+      !o.disk_ok ? h("span", { class: "setup-tag warn" }, "디스크 부족") : null,
+      o.vision === false ? h("span", { class: "setup-tag" }, "이미지 X") : null,
+      o.korean === false ? h("span", { class: "setup-tag warn" }, "한국어 약함") : null];
     return h("label", { class: "setup-card" + (o.recommended ? " recommended" : ""), "data-model": o.id }, radio,
       h("span", { class: "setup-card-text" },
         h("b", {}, `${o.name} `, h("small", { class: "muted" }, `· ${o.tier} · ${o.size_label}`), ...tags),
-        h("small", {}, o.note)));
+        h("small", {}, o.note),
+        o.license && o.license !== "Apache-2.0" ? h("small", { class: "muted block" }, `라이선스: ${o.license}`) : null));
   });
+  // 2.7 Mamba 계열은 묶어서 아래에 보인다(자동 추천하지 않음)
+  const mambaAt = rec.options.findIndex((o) => o.family === "mamba");
+  const cardList = mambaAt < 0 ? cards : [...cards.slice(0, mambaAt),
+    h("div", { class: "setup-group" }, h("b", {}, "Mamba 계열"),
+      h("small", { class: "muted block" }, "하이브리드 Mamba 구조라 문맥이 길어져도 메모리가 덜 늘어 긴 문서·긴 대화에 강합니다. 이미지는 읽지 못하므로 사진·화면 질문과 컴퓨터 조작은 다른 모델(Cloud 등)이 맡습니다.")),
+    ...cards.slice(mambaAt)];
   const enable = h("input", { type: "checkbox", style: "width:auto;margin:0 8px 0 0" });
   enable.checked = true;
 
@@ -657,10 +667,11 @@ async function showLocalSetup() {
     h("p", { class: "muted" }, "이 PC에서 돌아가는 AI 모델을 받아 두면 가벼운 요청은 크레딧 없이, 인터넷 없이도 답합니다."),
     h("div", { class: "setup-spec" }, h("b", {}, "이 PC: "), spec),
     h("small", { class: "muted block" }, `${rec.basis} — ${rec.why}`),
-    h("div", { class: "setup-cards" }, ...cards),
+    h("div", { class: "setup-cards" }, ...cardList),
     h("label", { style: "display:flex;align-items:center;margin:10px 0 4px;cursor:pointer" }, enable,
       "받은 뒤 자동 선택 켜기 (가벼운 요청은 이 모델이, 어려운 요청은 Cloud가 답함)"),
     ollamaLine,
+    !st.gate ? null : h("small", { class: "muted block" }, "큰 모델을 고르면 요청을 어디로 보낼지 판정하는 작은 모델(Qwen3.5 0.8B, 약 1.2GB)도 함께 받습니다."),
     h("small", { class: "muted block" }, "모델은 모두 Apache-2.0 라이선스이며 Ollama 공개 저장소에서 받습니다. POSCHAT은 모델을 함께 배포하지 않습니다."),
     h("div", { class: "row", style: "margin-top:12px" }, startBtn, stopBtn),
     progress, action);

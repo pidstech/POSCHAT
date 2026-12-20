@@ -59,6 +59,10 @@ class LocalRequest:
     num_ctx: int = 0                            # 0이면 실행기 기본값
     max_tokens: int = 0                         # 0이면 제한 없음(num_predict)
     json_format: bool = False                   # 구조화 출력(지원하는 모델만)
+    schema: dict = None                         # 2.7: JSON 스키마로 출력 형식을 묶는다(json_format보다 앞섬)
+    temperature: float = None                   # None이면 모델 기본값
+    think: bool = None                          # 생각(thinking) 모델의 생각 단계. False면 끈다(판정처럼 빨라야 할 때)
+    keep_alive: str = ""                        # 모델을 메모리에 남겨 둘 시간(예: "30m"). 비우면 실행기 기본값
 
 
 @dataclass
@@ -239,6 +243,17 @@ def memory_budget(res):
     return max(vram, ram) if vram else ram
 
 
+_THINK_RE = re.compile(r"\s*<think>.*?(?:</think>\s*|$)", re.S)
+
+
+def strip_think(text):
+    """2.7: 생각 모델(Qwen3.5 등)의 추론이 예전 Ollama에서는 답 안에 <think>…</think>로 섞여 온다. 사용자에게는 답만 보인다.
+    아직 닫히지 않은 <think>(받는 중)는 끝까지 숨긴다. 새 Ollama는 추론을 따로(message.thinking) 보내 여기서 할 일이 없다."""
+    if "<think>" not in text:
+        return text
+    return _THINK_RE.sub("", text, count=0).lstrip()
+
+
 def estimate_memory(size_bytes, num_ctx=8192):
     """모델 파일 크기와 문맥 길이로 실행에 드는 메모리를 어림한다(추정치: 파일의 1.15배 + 문맥 1천 토큰당 약 64MB)."""
     if not size_bytes:
@@ -408,11 +423,19 @@ class OllamaProvider(LocalModelProvider):
             options["num_ctx"] = int(request.num_ctx)
         if request.max_tokens:
             options["num_predict"] = int(request.max_tokens)
+        if request.temperature is not None:
+            options["temperature"] = float(request.temperature)
         body = {"model": request.model, "messages": [message], "stream": True}
         if options:
             body["options"] = options
-        if request.json_format:
+        if request.schema:
+            body["format"] = request.schema
+        elif request.json_format:
             body["format"] = "json"
+        if request.think is not None:
+            body["think"] = bool(request.think)
+        if request.keep_alive:
+            body["keep_alive"] = str(request.keep_alive)
         started = time.monotonic()
         r = self._request("POST", "/api/chat", body, timeout=max(10.0, float(request.timeout)), stream=True)
         text, final = "", {}
@@ -450,7 +473,9 @@ class OllamaProvider(LocalModelProvider):
                         final = {"done_reason": "length"}
                         break
                     if on_delta:
-                        on_delta(text)
+                        visible = strip_think(text)
+                        if visible:
+                            on_delta(visible)
                 if obj.get("done"):
                     final = obj
                     break
@@ -462,7 +487,7 @@ class OllamaProvider(LocalModelProvider):
         finally:
             r.close()
         eval_ns, out = _num(final.get("eval_duration")), _num(final.get("eval_count"))
-        return LocalResult(text=text, model=request.model, done_reason=str(final.get("done_reason") or "stop"),
+        return LocalResult(text=strip_think(text), model=request.model, done_reason=str(final.get("done_reason") or "stop"),
                            input_tokens=_num(final.get("prompt_eval_count")), output_tokens=out,
                            ms=int((time.monotonic() - started) * 1000), load_ms=_num(final.get("load_duration")) // 1_000_000,
                            tokens_per_s=round(out / (eval_ns / 1e9), 1) if eval_ns and out else 0.0)

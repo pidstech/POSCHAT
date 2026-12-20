@@ -180,7 +180,7 @@ class Analysis:
     task: str = "other"
     difficulty: str = "moderate"
     confidence: float = 0.0           # 분류 확신(0~1). 규칙으로 정했으면 1
-    method: str = "rule"              # rule | semantic | purpose | ood
+    method: str = "rule"              # rule | semantic | purpose | ood | gate(2.7 로컬 판정 모델)
     est_tokens: int = 0
     images: bool = False
     attachments: bool = False
@@ -490,6 +490,8 @@ def route(analysis, policy, local, cloud, settings, stats=None, budget=None):
         return go_cloud(reasons_local_out[0][0] if reasons_local_out else "local_unavailable", f"{task_label} · {why}", "rule")
     if a.side_effects or a.difficulty == "critical":
         return go_cloud("critical", f"{task_label} · 파일·명령·외부 작업으로 이어질 수 있어 Cloud", "rule")
+    if a.method == "gate" and a.needs_fresh:   # 2.7: 판정 모델이 '최신 정보가 필요하다'고 본 요청(로컬 모델은 학습 이후를 모른다)
+        return go_cloud("fresh", f"{task_label} · 최신 정보가 필요해 Cloud", "gate")
     # 2단계: 분류 결과가 불확실하면 보수적으로
     if a.method == "ood" and policy != "economy":
         return go_cloud("ood", "요청 종류가 불확실해 Cloud", "semantic")

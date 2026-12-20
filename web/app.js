@@ -366,6 +366,7 @@ async function refreshThreads() {
 async function openThread(id, leave = true) {
   const version = ++S.chatViewVersion;
   if (leave) leaveViews();
+  if (window.closeArtifact) closeArtifact();
   const thread = await api().load_thread(id);
   if (version !== S.chatViewVersion) return;
   if (!thread) return refreshThreads();
@@ -512,7 +513,7 @@ function messageNode(msg) {
     return h("div", { class: "msg assistant" },
       h("div", { class: "avatar" }, "P"),
       h("div", { class: "body" },
-        renderMarkdown(msg.content),
+        window.renderWithArtifacts ? renderWithArtifacts(msg.content) : renderMarkdown(msg.content),   // 2.7 아티팩트 카드
         route,
         h("div", { class: "msg-actions" },
           h("button", { title: "복사", html: ICONS.copy, onclick: () => copyText(msg.content) }),
@@ -945,6 +946,7 @@ window.onBackendEvent = (ev) => {
       S.thread.messages.push(ev.message);
       appendMessage(ev.message);
       if (ev.message.role === "assistant" && window.voiceAutoRead) voiceAutoRead(ev.message.content);  // 2.6 읽어 주기
+      if (window.artifactAutoOpen) artifactAutoOpen(ev.message);   // 2.7 새 아티팩트는 옆 패널에 바로
     }
   } else if (ev.type === "delta") {
     S.chatStreams.set(ev.thread_id, ev.text);

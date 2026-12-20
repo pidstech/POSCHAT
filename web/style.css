@@ -151,6 +151,27 @@ svg { width: 18px; height: 18px; flex: none; }
 
 /* ---------- 메인 ---------- */
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+/* 2.7 아티팩트 패널 */
+#artifact-panel { width: 46%; min-width: 360px; max-width: 900px; display: flex; flex-direction: column;
+  border-left: 1px solid var(--border); background: var(--bg); }
+#artifact-panel[hidden] { display: none; }
+.artifact-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.artifact-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-head select { width: auto; padding: 2px 6px; }
+.artifact-tabs { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.artifact-tabs button { border: 0; background: transparent; padding: 4px 10px; font-size: 12.5px; color: var(--text-2); }
+.artifact-tabs button.active { background: var(--active); color: var(--text); }
+#artifact-frame-box { flex: 1; min-height: 0; overflow: auto; }
+.artifact-frame { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
+.artifact-code { margin: 0; padding: 12px; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.artifact-doc { padding: 16px 20px; }
+.artifact-card { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 420px; text-align: left; margin: 8px 0;
+  border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--bg); }
+.artifact-card:hover { background: var(--hover); }
+.artifact-icon svg { width: 22px; height: 22px; }
+.artifact-text { display: flex; flex-direction: column; min-width: 0; }
+.artifact-text small { color: var(--text-3); }
+@media (max-width: 900px) { #app.artifact-open #main { display: none; } #artifact-panel { width: 100%; max-width: none; } }
 #topbar {
   height: 56px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 14px;
 }

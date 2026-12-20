@@ -11,6 +11,7 @@ import threading
 import time
 
 import adaptive_cost
+import adaptive_gate
 import adaptive_engine
 import adaptive_router
 import api
@@ -310,7 +311,7 @@ class AdaptiveApi:
         return {"ok": True, "supported": True, "resources": res, "disk_free": disk, "recommendation": rec,
                 "ollama": {"running": bool(health.get("ok")), "installed": bool(local_setup.ollama_paths()) or bool(health.get("ok")),
                            "version": health.get("version") or "", "loopback": local_setup.is_loopback(s["local"].get("endpoint"))},
-                "platform": sys.platform, "installed": installed,
+                "platform": sys.platform, "gate": adaptive_gate.ENABLED, "installed": installed,
                 "adaptive": {"enabled": s["enabled"], "policy": s["policy"], "default_model": s["local"].get("default_model") or ""},
                 "task": getattr(self, "_local_setup_task", None)}
 
@@ -372,10 +373,12 @@ class AdaptiveApi:
                 rt.provider().pull(model, lambda done, total, status: step(
                     "model", "running", {"message": f"{model} 받는 중…", "done": done, "total": total or size}), cancel.is_set)
                 step("model", "done", {"message": f"{model}을(를) 받았습니다."})
+            gate = self._setup_gate_model(rt, model, step, cancel)
             rt.forget()
             with self._lock:
                 s = self._adaptive()
-                s["local"] = {**s["local"], "default_model": model}
+                roles = {**(s["local"].get("roles") or {}), **({"gate": gate} if gate else {})}
+                s["local"] = {**s["local"], "default_model": model, "roles": roles}
                 if enable:
                     s["enabled"] = True
                 self._config["adaptive"] = s
@@ -394,6 +397,30 @@ class AdaptiveApi:
         finally:
             self._local_setup_task = None
             rt.forget()
+
+    def _setup_gate_model(self, rt, model, step, cancel):
+        """2.7: Auto 판정용 작은 모델을 함께 받는다(실패해도 설정은 이어 간다 — 판정 없이도 Auto는 돈다). 판정 모델 이름 또는 ""."""
+        if not adaptive_gate.ENABLED:
+            return ""   # 2.7.0: Auto 판정을 끈 동안에는 판정 모델을 받지 않는다
+        gate = local_setup.gate_for(model)
+        if gate == model or gate in [m["id"] for m in rt.models()]:
+            return gate
+        info = local_setup.find(gate)
+        size = info["size"] if info else 0
+        free = local_ai.disk_free()
+        if free is not None and size and free < size + 2 * local_setup.GB:
+            return ""
+        try:
+            step("model", "running", {"message": f"Auto 판정용 작은 모델({gate}) 받는 중…", "done": 0, "total": size}, force=True)
+            rt.provider().pull(gate, lambda done, total, status: step(
+                "model", "running", {"message": f"Auto 판정용 작은 모델({gate}) 받는 중…", "done": done, "total": total or size}),
+                cancel.is_set)
+        except local_ai.LocalAIError as e:
+            if e.kind == "cancelled":
+                raise
+            return ""
+        step("model", "done", {"message": f"{model}과 Auto 판정용 {gate}을(를) 받았습니다."})
+        return gate
 
     def adaptive_stats(self, days=30):
         days = max(1, min(90, int(days or 30)))

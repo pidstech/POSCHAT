@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import adaptive_gate  # noqa: E402
 import local_ai  # noqa: E402
 import local_setup  # noqa: E402
 from local_setup import GB, SetupError  # noqa: E402
@@ -63,6 +64,42 @@ class RecommendTests(unittest.TestCase):
         rec = local_setup.recommend(res, 1 * GB)
         self.assertEqual(rec["pick"], "")
         self.assertIn("디스크", rec["why"])
+
+
+class MambaTests(unittest.TestCase):
+    """2.7: Mamba 계열은 고를 수 있게만 보이고 자동 추천은 바뀌지 않는다."""
+
+    def test_listed_but_never_auto_picked(self):
+        for name, (res, expected) in PROFILES.items():
+            with self.subTest(profile=name):
+                rec = local_setup.recommend(res, 500 * GB)
+                self.assertEqual(rec["pick"], expected)
+                ids = [o["id"] for o in rec["options"]]
+                for m in local_setup.MAMBA:
+                    self.assertIn(m["id"], ids)
+                fam = [o["family"] for o in rec["options"]]
+                self.assertEqual(fam, sorted(fam, key=lambda f: f == "mamba"))   # Mamba는 아래에 묶는다
+
+    def test_flags_and_license(self):
+        rec = local_setup.recommend(PROFILES["gpu24"][0], 500 * GB)
+        by = {o["id"]: o for o in rec["options"]}
+        self.assertTrue(by["qwen3.5:4b"]["vision"])
+        self.assertEqual(by["qwen3.5:4b"]["family"], "transformer")
+        tiny = by["granite4:tiny-h"]
+        self.assertEqual((tiny["family"], tiny["vision"], tiny["korean"], tiny["license"]), ("mamba", False, True, "Apache-2.0"))
+        nemo = by["nemotron-3-nano:30b"]
+        self.assertFalse(nemo["korean"])
+        self.assertEqual(nemo["license"], "NVIDIA Open Model License")
+        self.assertEqual(local_setup.find("granite4:micro-h")["name"], "Granite 4.0 Micro (Mamba)")
+        self.assertEqual(local_setup.gate_for("granite4:tiny-h"), local_setup.GATE_MODEL)
+
+    def test_moe_judged_by_ram_on_cpu(self):
+        by = {o["id"]: o for o in local_setup.recommend(PROFILES["cpu16"][0], 500 * GB)["options"]}
+        self.assertTrue(by["granite4:tiny-h"]["fits"])      # 7B지만 실행은 1B: GPU 없는 16GB PC에서도 쓸 만하다
+        self.assertFalse(by["qwen3.5:9b"]["fits"])          # 같은 크기의 밀집 모델은 느리다
+        self.assertFalse(by["granite4:small-h"]["fits"])    # 19GB는 RAM 16GB의 절반을 넘는다
+        by = {o["id"]: o for o in local_setup.recommend(PROFILES["cpu64"][0], 500 * GB)["options"]}
+        self.assertTrue(by["nemotron-3-nano:30b"]["fits"])
 
 
 class EnsureOllamaTests(unittest.TestCase):
@@ -231,6 +268,7 @@ class BridgeSetupTests(unittest.TestCase):
         self.assertIn("qwen2.5:7b", st["installed"])
         self.assertIsNone(st["task"])
 
+    @patch.object(adaptive_gate, "ENABLED", True)
     def test_one_click_pulls_and_configures(self):
         self.bridge.adaptive_save({"endpoint": self.fake.url})
         self.assertFalse(self.bridge._adaptive()["enabled"])
@@ -247,6 +285,10 @@ class BridgeSetupTests(unittest.TestCase):
         self.assertIn(("settings", "done"), steps)
         self.assertIn("qwen3.5:4b", [m["id"] for m in self.bridge.adaptive_state(True)["models"]])
         self.assertIsNone(self.bridge.local_setup_state()["task"])
+        # 2.7: Auto 판정용 작은 모델도 함께 받아 역할로 정한다
+        self.assertEqual(s["local"]["roles"], {"gate": "qwen3.5:0.8b"})
+        pulled = [r["body"]["model"] for r in self.fake.requests if r["path"] == "/api/pull"]
+        self.assertEqual(pulled, ["qwen3.5:4b", "qwen3.5:0.8b"])
 
     def test_already_installed_model_skips_download_and_can_leave_routing_off(self):
         self.bridge.adaptive_save({"endpoint": self.fake.url})
@@ -254,7 +296,31 @@ class BridgeSetupTests(unittest.TestCase):
         self.assertEqual(ev["kind"], "setup_done")
         self.assertFalse(self.bridge._adaptive()["enabled"])
         self.assertEqual(self.bridge._adaptive()["local"]["default_model"], "qwen2.5:7b")
-        self.assertFalse([r for r in self.fake.requests if r["path"] == "/api/pull"])
+        # 대화 모델은 다시 받지 않는다. 2.7.0은 Auto 판정이 꺼져 있어 판정 모델도 받지 않는다
+        self.assertEqual([r["body"]["model"] for r in self.fake.requests if r["path"] == "/api/pull"], [])
+        self.assertEqual(self.bridge._adaptive()["local"].get("roles") or {}, {})
+
+    @patch.object(adaptive_gate, "ENABLED", True)
+    def test_small_model_is_its_own_gate_and_gate_failure_is_not_fatal(self):
+        self.bridge.adaptive_save({"endpoint": self.fake.url})
+        ev = self.run_setup("qwen3.5:2b")
+        self.assertEqual(ev["kind"], "setup_done")
+        self.assertEqual(self.bridge._adaptive()["local"]["roles"], {"gate": "qwen3.5:2b"})
+        self.assertEqual([r["body"]["model"] for r in self.fake.requests if r["path"] == "/api/pull"], ["qwen3.5:2b"])
+        # 판정 모델을 못 받아도 설정은 끝난다(Auto는 판정 없이도 돈다)
+        self.finished.clear()
+        self.events.clear()
+        orig = self.bridge._local_runtime().provider().pull
+
+        def pull(model, *a, **k):
+            if model == "qwen3.5:0.8b":
+                raise local_ai.LocalAIError("받지 못함", "error")
+            return orig(model, *a, **k)
+        with patch.object(self.bridge._local_runtime().provider(), "pull", pull):
+            ev = self.run_setup("qwen3.5:9b")
+        self.assertEqual(ev["kind"], "setup_done")
+        self.assertEqual(self.bridge._adaptive()["local"]["default_model"], "qwen3.5:9b")
+        self.assertEqual(self.bridge._adaptive()["local"]["roles"], {"gate": "qwen3.5:2b"})   # 예전 판정 모델 유지
 
     def test_no_ollama_reports_manual_install(self):
         self.bridge.adaptive_save({"endpoint": "http://127.0.0.1:9"})   # 아무도 듣지 않는 이 PC 주소

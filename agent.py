@@ -37,6 +37,13 @@ SERVER_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 JUNK_CODE_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n?(?:\s*|[^`]*?(?:placeholder|user-visible)[^`]*?)```[ \t]*\n?", re.IGNORECASE)
 MEMORY_INTENT_RE = re.compile(r"기억\s*해|기억\s*하고\s*있어|잊지\s*마|remember", re.IGNORECASE)
 # 답변의 수식은 화면(web/app.js)에서 KaTeX로 렌더링한다.
+# 2.7 아티팩트(web/artifacts.js가 옆 패널에서 실행·미리보기). 작은 로컬 모델도 따를 수 있게 짧고 구체적으로
+ARTIFACT_RULE = ("아티팩트 규칙: 사용자가 웹페이지·앱·계산기·게임·차트·시각 자료·다이어그램, 또는 보고서·계획서 같은 긴 문서를 만들어 달라고 하면 "
+                 "완성된 결과 전체를 코드 블록 하나로 쓰세요. 웹·앱·차트는 ```html artifact title=\"제목\" (HTML·CSS·JS를 한 파일에, "
+                 "외부 라이브러리는 https://cdn.jsdelivr.net 또는 https://cdnjs.cloudflare.com 에서만, 네트워크 요청·외부 이미지 금지), "
+                 "그림은 ```svg artifact title=\"제목\", 문서는 ```markdown artifact title=\"제목\". "
+                 "고쳐 달라고 하면 같은 title로 전체를 다시 쓰세요. 짧은 코드 예시나 설명에는 쓰지 마세요. "
+                 "코드 블록 밖에는 무엇을 만들었는지 한두 문장만 쓰세요.")
 MATH_RULE = ("수식 출력 규칙: 수학 수식은 LaTeX로 쓰세요. 문장 안 수식은 \\( ... \\), 독립 수식은 \\[ ... \\]로 감싸세요. "
              "수식을 코드 블록으로 감싸지 말고, LaTeX 명령의 백슬래시를 보존하세요. "
              "예: \\(f'(x)=2x\\), 독립 수식은 \\[\\int_0^1 x^2\\,dx=\\frac13\\]")
@@ -287,11 +294,61 @@ def _decode_sure(raw):
     return False
 
 
+THINK_BLOCK_RE = re.compile(r"<think>.*?(</think>|$)", re.S)
+ACTION_JSON_RE = re.compile(r'^\s*(```\w*\s*)?\{\s*["\']action["\']\s*:')
+DONE_ANSWER_RE = re.compile(r'["\']answer["\']\s*:\s*"(.*)"\s*,?\s*\}\s*(```)?\s*$', re.S)
+
+
 def _decode_json(text):
-    try:
-        return json.JSONDecoder().raw_decode(text)[0]
-    except json.JSONDecodeError:
+    # strict=False: 작은·로컬 모델이 흔히 문자열 안에 진짜 줄바꿈·탭을 넣는다(여러 줄 답·표). 2.7 전에는 읽지 못해
+    # 모델의 JSON이 그대로 답으로 보였다
+    for strict in (True, False):
+        try:
+            return json.JSONDecoder(strict=strict).raw_decode(text)[0]
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def _decode_lenient(text):
+    """끝의 쉼표, 작은따옴표(파이썬 사전 꼴)처럼 JSON이 아닌 흔한 꼴을 읽는다."""
+    end = text.rfind("}")
+    if end == -1:
         return None
+    body = text[:end + 1]
+    obj = _decode_json(re.sub(r",\s*([}\]])", r"\1", body))
+    if obj is None:
+        import ast
+        try:
+            obj = ast.literal_eval(body)
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            obj = None
+    return obj
+
+
+def salvage_answer(reply):
+    """읽지 못한 done JSON에서 answer만 건진다(안쪽 따옴표를 이스케이프하지 않은 경우 등). 못 건지면 None."""
+    text = THINK_BLOCK_RE.sub("", reply or "")
+    if not ACTION_JSON_RE.search(text):
+        return None
+    m = DONE_ANSWER_RE.search(text)
+    if not m:
+        return None
+    return m.group(1).replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
+
+
+def clean_reply(reply):
+    """2.7 안전망: 모델의 단계 JSON을 사용자에게 그대로 보이지 않는다(답만 건지거나, 못 건지면 안내)."""
+    text = THINK_BLOCK_RE.sub("", reply or "").strip()
+    if not ACTION_JSON_RE.search(text):
+        return text or (reply or "")
+    action = parse_action(text)
+    if action and action.get("action") == "done":
+        return str(action.get("answer") or "작업을 마쳤습니다.")
+    answer = salvage_answer(text)
+    if answer is not None:
+        return answer
+    return "(모델이 낸 단계 형식을 읽지 못해 작업을 마치지 못했습니다. 다시 보내 주세요.)"
 
 
 def fix_latex_escapes(text):
@@ -300,6 +357,7 @@ def fix_latex_escapes(text):
 
 
 def parse_action(reply):
+    reply = THINK_BLOCK_RE.sub("", reply or "")   # 생각 모델의 <think>…</think>
     start = reply.find("{")
     if start == -1:
         return None
@@ -308,6 +366,12 @@ def parse_action(reply):
     # LaTeX 백슬래시를 살려서 다시 읽는다.
     if obj is None or (isinstance(obj, dict) and re.search(r"[\x08\x0c]", str(obj.get("answer", "")))):
         obj = _decode_json(fix_latex_escapes(reply[start:])) or obj
+    if obj is None:
+        obj = _decode_lenient(reply[start:]) or _decode_lenient(fix_latex_escapes(reply[start:]))
+    if obj is None and re.search(r'["\']action["\']\s*:\s*["\']done["\']', reply):
+        answer = salvage_answer(reply[start:])
+        if answer is not None:
+            obj = {"action": "done", "answer": answer}
     if isinstance(obj, dict) and isinstance(obj.get("action"), str):
         return obj
     return None
@@ -687,7 +751,7 @@ class Agent:
     # ---- 일반 대화 ----
 
     def _chat(self, history, task, forced_skill):
-        parts = ["[지침]\n당신은 친절하고 정확한 AI 어시스턴트입니다. 한국어로 답하세요.\n" + MATH_RULE]
+        parts = ["[지침]\n당신은 친절하고 정확한 AI 어시스턴트입니다. 한국어로 답하세요.\n" + MATH_RULE + "\n" + ARTIFACT_RULE]
         init = load_init(self.workspace)
         if init:
             parts.append("[프로젝트 지침 (INIT.md) — 항상 따르세요]\n" + init)
@@ -823,7 +887,7 @@ class Agent:
                     # "파일 내용을 붙여 달라"는 거부라면, 언급된 파일을 앱이 읽어 기록에 넣고 계속한다.
                     unread = [f for f in self._mentioned_files(reply + "\n" + task) if f not in read_paths]
                     if not unread:
-                        return reply  # 수행할 단계가 없는 일반 답변
+                        return clean_reply(reply)  # 수행할 단계가 없는 일반 답변(단계 JSON은 그대로 보이지 않는다)
                     for rel in unread[:3]:
                         read_action = {"action": "read", "path": rel}
                         log.append((_compact_action(read_action), self._execute(read_action)))
@@ -849,7 +913,7 @@ class Agent:
         action = parse_action(reply)
         if action and action.get("action") == "done":
             return str(action.get("answer") or "")
-        return reply
+        return clean_reply(reply)
 
     def _steer_messages(self):
         """작업 중에 들어온 사용자 지시. 기본 Agent에는 없다(CodeAgent가 바꾼다)."""

@@ -3,6 +3,7 @@
 """로컬 모델 간편 설정(2.6): 이 PC 사양에 맞는 모델을 추천하고, 버튼 하나로 Ollama 설치 → 모델 받기 → 설정까지 한다.
 
 - 추천 목록(RECOMMENDED)은 Ollama 공개 저장소에서 2026-12-20에 크기·라이선스를 확인한 모델만 둔다(모두 Apache-2.0).
+- 2.7 MAMBA: 하이브리드 Mamba 모델(Granite 4.0 -h, Nemotron 3 Nano). 고를 수만 있고 자동 추천하지 않는다.
   실제로 받기 전에는 local_ai.pull_preview로 크기를 다시 확인한다.
 - 추천 기준(recommend): 모델 실행에 드는 메모리(local_ai.estimate_memory)가 '이 PC에서 빠르게 쓸 수 있는 메모리' 안에 드는 가장 큰 모델.
   · NVIDIA GPU: VRAM 전체의 95%  · Apple Silicon: RAM 전체의 65%(통합 메모리)
@@ -48,6 +49,34 @@ RECOMMENDED = [
 ]
 LICENSE = "Apache-2.0"
 
+# 2.7 Mamba 계열(하이브리드 Mamba-2 + 어텐션): 문맥이 길어도 메모리가 덜 늘어 긴 문서·대화에 강하다. 이미지는 읽지 못한다.
+# 자동 추천에는 넣지 않고(이미지 입력·한국어 품질이 위 목록과 다르다) 사용자가 고를 수 있게만 보인다.
+# 2026-12-20 Ollama 공개 저장소·모델 카드 확인. moe는 실행할 때 쓰는 매개변수가 작아 CPU로도 빠르다.
+MAMBA = [
+    {"id": "granite4:micro-h", "name": "Granite 4.0 Micro (Mamba)", "size": int(1.9e9), "tier": "Mamba · 가벼움",
+     "license": "Apache-2.0", "vision": False, "korean": True,
+     "note": "IBM 3B. 문맥 최대 1M 토큰, 한국어 공식 지원. 긴 문서 요약·검색에 가벼움"},
+    {"id": "granite4:tiny-h", "name": "Granite 4.0 Tiny (Mamba)", "size": int(4.2e9), "tier": "Mamba · 기본",
+     "license": "Apache-2.0", "vision": False, "korean": True, "moe": True,
+     "note": "IBM 7B(실행 1B, MoE). GPU 없는 PC에서도 빠르고 긴 문서에 강함. 한국어 공식 지원"},
+    {"id": "granite4:small-h", "name": "Granite 4.0 Small (Mamba)", "size": int(19e9), "tier": "Mamba · 고급",
+     "license": "Apache-2.0", "vision": False, "korean": True, "moe": True,
+     "note": "IBM 32B(실행 9B, MoE). GPU 24GB 이상이나 Apple Silicon 32GB 이상. 도구 호출·긴 문서"},
+    {"id": "nemotron-3-nano:30b", "name": "Nemotron 3 Nano 30B (Mamba)", "size": int(24e9), "tier": "Mamba · 최고",
+     "license": "NVIDIA Open Model License", "vision": False, "korean": False, "moe": True,
+     "note": "NVIDIA 30B(실행 3.5B, MoE). 추론·수학·코드가 강함(GPQA 73, AIME25 89). 한국어는 공식 지원 언어가 아님. "
+             "RAM·통합 메모리 32GB 이상"},
+]
+
+# 2.7 Auto 판정(adaptive_gate)용 작은 모델. 대화 모델이 이보다 크면 함께 받아 roles.gate로 정한다
+GATE_MODEL = "qwen3.5:0.8b"
+GATE_SELF = ("qwen3.5:0.8b", "qwen3.5:2b")   # 이 대화 모델은 그 자체로 판정에 쓴다(따로 받지 않음)
+
+
+def gate_for(model):
+    """대화 모델 → 판정 모델(따로 받을 것이 없으면 model 그대로)."""
+    return model if model in GATE_SELF else GATE_MODEL
+
 
 class SetupError(Exception):
     """kind: needs_manual(사용자가 직접 설치) | remote(원격 주소) | install | start | disk | model | cancelled"""
@@ -78,13 +107,17 @@ def fast_budget(res):
 def recommend(res, disk_free=None, num_ctx=8192):
     """{"budget", "mode", "basis", "pick", "options"}. options의 각 모델에 need(메모리 추정)·fits·disk_ok를 붙인다."""
     budget, mode, basis = fast_budget(res)
+    # MoE는 메모리는 전체만큼 들지만 실행은 일부만 하므로, CPU 속도 상한(CPU_CAP) 대신 RAM 절반까지 본다
+    moe_budget = int(((res or {}).get("ram_total") or 0) * 0.5) if mode == "cpu" else budget
     options = []
-    for m in RECOMMENDED:
+    for m in RECOMMENDED + MAMBA:
         need = local_ai.estimate_memory(m["size"], num_ctx)
         disk_ok = disk_free is None or disk_free >= m["size"] + 2 * GB   # 받는 동안 쓰는 여유 공간
-        options.append({**m, "license": LICENSE, "need": need, "fits": need <= budget, "disk_ok": disk_ok,
-                        "size_label": f"{m['size'] / GB:.1f}GB"})
-    fitting = [o for o in options if o["fits"] and o["disk_ok"]]
+        room = max(budget, moe_budget) if m.get("moe") else budget
+        options.append({"license": LICENSE, "vision": True, "korean": True, "family": "transformer", **m,
+                        **({"family": "mamba"} if m in MAMBA else {}),
+                        "need": need, "fits": need <= room, "disk_ok": disk_ok, "size_label": f"{m['size'] / GB:.1f}GB"})
+    fitting = [o for o in options if o["fits"] and o["disk_ok"] and o["family"] != "mamba"]   # 자동 추천은 기존 목록에서만
     pick = fitting[-1]["id"] if fitting else (options[0]["id"] if options[0]["disk_ok"] else "")
     for o in options:
         o["recommended"] = o["id"] == pick
@@ -102,7 +135,7 @@ def recommend(res, disk_free=None, num_ctx=8192):
 
 
 def find(model_id):
-    return next((m for m in RECOMMENDED if m["id"] == model_id), None)
+    return next((m for m in RECOMMENDED + MAMBA if m["id"] == model_id), None)
 
 
 # ---- Ollama 찾기·켜기·설치 ----
