@@ -40,7 +40,8 @@ DEFAULTS = {
     # prices: {모델: {input, output, cache_read, cache_write, call}} 100만 토큰당 단가(단위는 모두 같게). 경량·프런티어 단가가
     #   모두 있으면 요청마다 손익분기(adaptive_cost)로 경량·상담·프런티어 중 싼 쪽을 고른다. 없으면 크레딧 기준, 그것도 없으면 규칙만.
     "tiered": False, "prompt_cache": True, "prices": {},
-    "local": {"endpoint": local_ai.DEFAULT_ENDPOINT, "allow_remote": False, "default_model": "", "num_ctx": 8192, "speed": {}},
+    "local": {"endpoint": local_ai.DEFAULT_ENDPOINT, "allow_remote": False, "default_model": "", "num_ctx": 8192, "speed": {},
+              "roles": {}},   # 2.7 roles: {"gate": 판정 모델} — 간편 설정이 정한다
     "cloud_model": "", "budget": {"weekly_calls": 0, "weekly_credits": 0}, "max_cost_per_request": 0, "latency": "normal",
     "privacy": {"sensitive_local_only": False, "attachments_to_cloud": True}, "local_only_tools": "allow",
     "manual_fallback": False, "show_badge": True,
@@ -222,6 +223,14 @@ class LocalRuntime:
     def resources(self):
         return self._cached("res", self.RES_TTL, local_ai.system_resources)
 
+    def gate(self):
+        """2.7 Auto 판정(adaptive_gate.Gate). PC 하나에 하나: 판정 기억·속도 측정을 실행끼리 나눠 쓴다."""
+        g = getattr(self, "_gate", None)
+        if g is None:
+            import adaptive_gate
+            g = self._gate = adaptive_gate.Gate(self, lambda: settings(self._config())["local"].get("roles") or {})
+        return g
+
     def context_cap(self, model):
         """이 모델에 요청할 수 있는 가장 큰 문맥. 메모리는 남는 것의 절반까지만 문맥(KV 캐시)에 쓴다."""
         base = int(settings(self._config())["local"].get("num_ctx") or 8192)
@@ -343,6 +352,28 @@ class AdaptiveEngine:
                          load_ms=res.load_ms, done_reason=res.done_reason)
         return res
 
+    def _judge(self, a, text):
+        """2.7: 규칙·글자 분류가 놓치는 자연스러운 요청을 이 PC의 작은 로컬 모델이 판정한다(로컬·Cloud를 둘 다 쓸 수 있을 때만).
+        판정 모델이 없거나 실패하면 그대로 둔다."""
+        import adaptive_gate
+        if not local_ai.SUPPORTED or not hasattr(self.runtime, "gate"):
+            return a, None
+        try:
+            gate = self.runtime.gate()
+            if not gate.wanted(a) or not self.runtime.health().get("ok"):
+                return a, None
+            before = (a.task, a.difficulty, a.method)
+            verdict = gate.judge(text, self.cancelled)
+        except Exception:
+            return a, None
+        a = adaptive_gate.apply(a, verdict)
+        telemetry.record("gate_decision", area=self.area_hint, ok=verdict is not None, applied=a.method == "gate",
+                         model=f"local:{verdict.model}" if verdict else "", ms=verdict.ms if verdict else None,
+                         before_task=before[0], before_method=before[2], task=a.task, difficulty=a.difficulty,
+                         confidence=verdict.confidence if verdict else None, fresh=bool(verdict and verdict.fresh),
+                         action=bool(verdict and verdict.action))
+        return a, ({"model": verdict.model, "ms": verdict.ms, "confidence": verdict.confidence} if a.method == "gate" else None)
+
     def _fit_context(self, model, prompt, images, base_ctx, record, squeeze=1.0):
         """(num_ctx, 보낼 프롬프트). 필요한 만큼 문맥을 키우고, 그래도 넘치면 가운데를 줄인다(record["trimmed"]에 글자 수)."""
         n_images = len(images or [])
@@ -422,9 +453,14 @@ class AdaptiveEngine:
         self._cache_prefix = int(cache_prefix or 0)
         a = router.analyze(prompt, task_text, purpose, images=bool(images), attachments=attachments, side_effects=side_effects)
         manual_local = local_model_of(self.mode)
+        judge = None
+        if not manual_local and purpose == "chat" and self.cloud_available:
+            a, judge = self._judge(a, task_text or prompt)
         record = {"purpose": purpose, "task": a.task, "difficulty": a.difficulty, "policy": self.s["policy"], "attempts": [],
                   "task_label": router.TASK_LABELS.get(a.task, a.task), "difficulty_label": router.DIFF_LABELS.get(a.difficulty, ""),
                   "escalated": False, "api_call": False, "status": "", "est_cost": None}
+        if judge:
+            record["judge"] = judge   # 2.7: 이 PC의 판정 모델이 작업·난이도를 정했다
         if manual_local:
             # 2.0: 직접 고른 로컬 모델이 실패해 Cloud로 넘길 때도 개인정보 설정(민감 정보·첨부는 로컬만)을 지킨다.
             # 라우터(router.route)를 거치지 않는 길이라 예전에는 이 설정을 보지 않고 Cloud로 보냈다
@@ -797,7 +833,7 @@ class AdaptiveEngine:
                 counts[r["provider"]] += 1
         keep = ("provider", "model", "label", "reason", "task", "difficulty", "task_label", "difficulty_label", "policy", "status", "ms",
                 "api_call", "est_cost", "tier", "chain", "consulted", "consult", "economics", "reason_code",
-                "escalated", "escalation_reason", "provisional", "attempts", "gate", "stage", "constraints", "escalation_error", "trimmed")
+                "escalated", "escalation_reason", "provisional", "attempts", "gate", "stage", "constraints", "escalation_error", "trimmed", "judge")
         return {**{k: main.get(k) for k in keep}, "calls": len(self.routes), "counts": counts}
 
 

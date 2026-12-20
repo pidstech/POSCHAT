@@ -115,6 +115,21 @@
       </div>
     </footer>
   </main>
+  <!-- 2.7 아티팩트: AI가 만든 HTML·SVG·문서를 격리된 틀에서 미리보기(web/artifacts.js) -->
+  <aside id="artifact-panel" hidden>
+    <div class="artifact-head">
+      <b id="artifact-title"></b>
+      <select id="artifact-version" hidden></select>
+      <div class="artifact-tabs">
+        <button id="artifact-tab-preview" class="active">미리보기</button>
+        <button id="artifact-tab-code">코드</button>
+      </div>
+      <button id="artifact-copy" class="icon-btn" title="복사" data-icon="copy"></button>
+      <button id="artifact-save" class="icon-btn" title="파일로 저장" data-icon="folder"></button>
+      <button id="artifact-close" class="icon-btn" title="닫기" data-icon="close"></button>
+    </div>
+    <div id="artifact-frame-box"></div>
+  </aside>
 </div>
 <div id="modal-root"></div>
 <div id="toast" hidden></div>
@@ -137,5 +152,6 @@
 <script src="lab.js"></script>
 <script src="adaptive.js"></script>
 <script src="voice.js"></script>
+<script src="artifacts.js"></script>
 </body>
 </html>

@@ -48,6 +48,15 @@ RECOMMENDED = [
 ]
 LICENSE = "Apache-2.0"
 
+# 2.7 Auto 판정(adaptive_gate)용 작은 모델. 대화 모델이 이보다 크면 함께 받아 roles.gate로 정한다
+GATE_MODEL = "qwen3.5:0.8b"
+GATE_SELF = ("qwen3.5:0.8b", "qwen3.5:2b")   # 이 대화 모델은 그 자체로 판정에 쓴다(따로 받지 않음)
+
+
+def gate_for(model):
+    """대화 모델 → 판정 모델(따로 받을 것이 없으면 model 그대로)."""
+    return model if model in GATE_SELF else GATE_MODEL
+
 
 class SetupError(Exception):
     """kind: needs_manual(사용자가 직접 설치) | remote(원격 주소) | install | start | disk | model | cancelled"""

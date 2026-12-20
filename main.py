@@ -7,6 +7,7 @@ Python → JS 알림은 window.onBackendEvent(event)로 보낸다.
 """
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -688,6 +689,40 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                 self._config["workspace"] = os.path.normpath(path)
                 storage.save_config(self._config)
         return {"workspace": self._workspace_info(), "skills": self._skills()}
+
+    def artifact_save(self, name, content):
+        """2.7 아티팩트를 파일로 저장한다. 저장 창에서 고른 곳(창이 없으면 '다운로드' 폴더)에. 덮어쓰지 않는다."""
+        content = str(content or "")
+        if len(content.encode("utf-8")) > 5 * 1024 * 1024:
+            return {"ok": False, "error": "5MB가 넘는 아티팩트는 저장하지 않습니다."}
+        base = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", str(name or "artifact.html")).strip(" .") or "artifact.html"
+        if os.path.splitext(base)[1].lower() not in (".html", ".svg", ".md"):
+            base += ".html"
+        base = base[:120]
+        target = None
+        if self._window is not None and hasattr(self._window, "create_file_dialog"):
+            try:
+                result = self._window.create_file_dialog(getattr(webview, "SAVE_DIALOG", 30), save_filename=base,
+                                                         directory=os.path.expanduser("~"))
+            except Exception:
+                result = None
+            if not result:
+                return {"ok": False, "error": ""}   # 사용자가 취소
+            target = result[0] if isinstance(result, (list, tuple)) else result
+        else:
+            folder = os.path.join(os.path.expanduser("~"), "Downloads")
+            os.makedirs(folder, exist_ok=True)
+            stem, ext = os.path.splitext(base)
+            target, n = os.path.join(folder, base), 1
+            while os.path.exists(target):
+                n += 1
+                target = os.path.join(folder, f"{stem} ({n}){ext}")
+        try:
+            with open(target, "w", encoding="utf-8", newline="") as f:
+                f.write(content)
+        except OSError as e:
+            return {"ok": False, "error": f"저장하지 못했습니다: {e}"}
+        return {"ok": True, "path": str(target)}
 
     def _window_mode(self):
         mode = self._config.get("window_mode")

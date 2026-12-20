@@ -247,6 +247,10 @@ class BridgeSetupTests(unittest.TestCase):
         self.assertIn(("settings", "done"), steps)
         self.assertIn("qwen3.5:4b", [m["id"] for m in self.bridge.adaptive_state(True)["models"]])
         self.assertIsNone(self.bridge.local_setup_state()["task"])
+        # 2.7: Auto 판정용 작은 모델도 함께 받아 역할로 정한다
+        self.assertEqual(s["local"]["roles"], {"gate": "qwen3.5:0.8b"})
+        pulled = [r["body"]["model"] for r in self.fake.requests if r["path"] == "/api/pull"]
+        self.assertEqual(pulled, ["qwen3.5:4b", "qwen3.5:0.8b"])
 
     def test_already_installed_model_skips_download_and_can_leave_routing_off(self):
         self.bridge.adaptive_save({"endpoint": self.fake.url})
@@ -254,7 +258,29 @@ class BridgeSetupTests(unittest.TestCase):
         self.assertEqual(ev["kind"], "setup_done")
         self.assertFalse(self.bridge._adaptive()["enabled"])
         self.assertEqual(self.bridge._adaptive()["local"]["default_model"], "qwen2.5:7b")
-        self.assertFalse([r for r in self.fake.requests if r["path"] == "/api/pull"])
+        # 대화 모델은 다시 받지 않는다(판정용 작은 모델만 받는다)
+        self.assertEqual([r["body"]["model"] for r in self.fake.requests if r["path"] == "/api/pull"], ["qwen3.5:0.8b"])
+
+    def test_small_model_is_its_own_gate_and_gate_failure_is_not_fatal(self):
+        self.bridge.adaptive_save({"endpoint": self.fake.url})
+        ev = self.run_setup("qwen3.5:2b")
+        self.assertEqual(ev["kind"], "setup_done")
+        self.assertEqual(self.bridge._adaptive()["local"]["roles"], {"gate": "qwen3.5:2b"})
+        self.assertEqual([r["body"]["model"] for r in self.fake.requests if r["path"] == "/api/pull"], ["qwen3.5:2b"])
+        # 판정 모델을 못 받아도 설정은 끝난다(Auto는 판정 없이도 돈다)
+        self.finished.clear()
+        self.events.clear()
+        orig = self.bridge._local_runtime().provider().pull
+
+        def pull(model, *a, **k):
+            if model == "qwen3.5:0.8b":
+                raise local_ai.LocalAIError("받지 못함", "error")
+            return orig(model, *a, **k)
+        with patch.object(self.bridge._local_runtime().provider(), "pull", pull):
+            ev = self.run_setup("qwen3.5:9b")
+        self.assertEqual(ev["kind"], "setup_done")
+        self.assertEqual(self.bridge._adaptive()["local"]["default_model"], "qwen3.5:9b")
+        self.assertEqual(self.bridge._adaptive()["local"]["roles"], {"gate": "qwen3.5:2b"})   # 예전 판정 모델 유지
 
     def test_no_ollama_reports_manual_install(self):
         self.bridge.adaptive_save({"endpoint": "http://127.0.0.1:9"})   # 아무도 듣지 않는 이 PC 주소

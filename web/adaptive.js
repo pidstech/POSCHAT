@@ -90,6 +90,7 @@ function routeBadge(route) {
       `(입력 약 ${c.frontier_tokens_est} 토큰, 대화 전체면 약 ${c.full_tokens_est} 토큰 — 추정)`]);
   }
   if (route.escalated) rows.push(["승격 이유", route.escalation_reason || "-"]);
+  if (route.judge) rows.push(["판정", `이 PC의 ${route.judge.model}이(가) 요청 종류를 판정 (${route.judge.ms}ms)`]);
   if (route.trimmed) rows.push(["문맥", `로컬 모델의 문맥 한도 때문에 앞선 대화·기록 ${route.trimmed.toLocaleString()}자를 생략했습니다`]);
   if (route.escalation_error) rows.push(["승격 실패", route.escalation_error]);
   const dev = !!(S.config || {}).developer_mode;
@@ -661,6 +662,7 @@ async function showLocalSetup() {
     h("label", { style: "display:flex;align-items:center;margin:10px 0 4px;cursor:pointer" }, enable,
       "받은 뒤 자동 선택 켜기 (가벼운 요청은 이 모델이, 어려운 요청은 Cloud가 답함)"),
     ollamaLine,
+    h("small", { class: "muted block" }, "큰 모델을 고르면 요청을 어디로 보낼지 판정하는 작은 모델(Qwen3.5 0.8B, 약 1.2GB)도 함께 받습니다."),
     h("small", { class: "muted block" }, "모델은 모두 Apache-2.0 라이선스이며 Ollama 공개 저장소에서 받습니다. POSCHAT은 모델을 함께 배포하지 않습니다."),
     h("div", { class: "row", style: "margin-top:12px" }, startBtn, stopBtn),
     progress, action);
