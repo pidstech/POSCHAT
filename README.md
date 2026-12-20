@@ -514,6 +514,7 @@ Linux AppImage는 `libportaudio2`와 [appimagetool](https://github.com/AppImage/
 
 ## 버전 기록
 
+- 2.5.0 — **컴퓨터 조작(Windows)**: 에이전트가 화면을 보고 마우스·키보드로 다른 프로그램을 다룹니다. 기본 꺼짐, 묻지 않고 실행, Ctrl+Alt+Esc·화면 왼쪽 위 모서리로 멈춤. [릴리스 노트](docs/release-notes/v2.5.0.md)
 - 2.4.1 — **PO노트 고정밀 로컬 모델**: Cohere Transcribe 2 Nano(Apache-2.0)를 세 번째 로컬 모델로 추가. 로컬이 정확할수록 하이브리드의 서버 보정(크레딧)이 줄어듭니다. [릴리스 노트](docs/release-notes/v2.4.1.md)
 - 2.4.0 — **POSCHAT CLI**: 터미널에서 `poschat`으로 에이전트·채팅(대화형·한 번 실행·파이프 입력, y/a/n 승인, 권한 모드, 슬래시 명령). Windows는 콘솔용 `poschat.exe`와 사용자 PATH, macOS·Linux는 `~/.local/bin/poschat`. [릴리스 노트](docs/release-notes/v2.4.0.md)
 - 2.1.1 — **PO노트 서버 보정 멈춤 수정**: 녹음 중 크레딧 확인 뒤 서버 보정이 녹음 끝까지 멈추던 문제. 멈춘 동안 2분마다 크레딧을 다시 확인하고, 멈춘 구간도 다시 고치며, 멈춤·다시 시작을 표시. [릴리스 노트](docs/release-notes/v2.1.1.md)
