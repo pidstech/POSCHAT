@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Beomjoon Kim
 # SPDX-License-Identifier: AGPL-3.0-only
-"""로컬 AI(1.17): 이 PC에서 도는 모델 실행기(Ollama)에 연결한다. 앱은 실행기나 모델을 함께 설치하지 않는다.
+"""로컬 AI(1.17): 이 PC에서 도는 모델 실행기(Ollama)에 연결한다. 앱 설치 파일에는 실행기·모델이 들어 있지 않다
+(2.6 간편 설정은 사용자가 누를 때 공식 Ollama 설치 파일과 모델을 받는다 — local_setup.py).
 
 - LocalModelProvider: 로컬 실행기의 공통 꼴(is_available·list_models·capabilities·generate·stream·health_check).
   지금은 OllamaProvider 하나다. 나중에 llama.cpp 서버(OpenAI 호환 /v1/chat/completions)를 같은 꼴로 더할 수 있다.

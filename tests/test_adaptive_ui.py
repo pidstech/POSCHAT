@@ -96,7 +96,7 @@ class AdaptiveUiTests(unittest.TestCase):
                 field = page.locator(".modal .field:has(label:has-text('AI 실행 정책'))")
                 field.wait_for()
                 self.assertIn("꺼짐", field.inner_text())
-                field.locator("button:has-text('열기')").click()
+                field.locator("button:has-text('자세히')").click()
                 dlg = page.locator(".modal:has(h2:has-text('AI 실행 정책'))")
                 dlg.wait_for()
                 self.assertIn("연결 안 됨", dlg.locator(".adaptive-health").inner_text())  # 기본 주소에는 Ollama가 없다
@@ -112,7 +112,7 @@ class AdaptiveUiTests(unittest.TestCase):
                 dlg.locator(".modal-foot button:has-text('저장')").click()  # 일단 주소만 저장 → 다시 열면 모델 목록
                 page.wait_for_selector("#toast:has-text('AI 실행 정책을 저장했습니다')")
                 page.click("#btn-settings") if not page.locator(".modal:has(h2:has-text('설정'))").count() else None
-                page.locator(".modal .field:has(label:has-text('AI 실행 정책')) button:has-text('열기')").last.click()
+                page.locator(".modal .field:has(label:has-text('AI 실행 정책')) button:has-text('자세히')").last.click()
                 dlg = page.locator(".modal:has(h2:has-text('AI 실행 정책'))")
                 dlg.wait_for()
                 page.wait_for_selector(".adaptive-models td:has-text('qwen2.5:7b')")

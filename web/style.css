@@ -313,6 +313,12 @@ svg { width: 18px; height: 18px; flex: none; }
 .send:disabled { opacity: .25; cursor: default; }
 .send svg { width: 18px; height: 18px; }
 .composer-left { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; }
+.composer-right { display: flex; align-items: center; gap: 2px; flex: none; }
+.icon-btn.voice-btn { width: 34px; height: 34px; color: var(--text-2); border-radius: 50%; }
+.icon-btn.voice-btn svg { width: 19px; height: 19px; }
+.icon-btn.voice-btn[aria-pressed="true"] { color: var(--text); background: var(--active); }
+#btn-mic.listening { color: #fff; background: var(--brand); box-shadow: 0 0 0 calc(var(--voice-level, 0) * 10px) color-mix(in srgb, var(--brand) 30%, transparent); }
+.msg-actions .speak-btn.speaking { color: var(--brand); }
 .composer-left .chip { max-width: calc(100% - 44px); }
 .icon-btn.attach { width: 34px; height: 34px; margin-left: -8px; color: var(--text-2); }
 .icon-btn.attach svg { width: 19px; height: 19px; }
