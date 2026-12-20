@@ -27,6 +27,7 @@ import adaptive_gate
 import adaptive_router as router
 import connectors
 import local_ai
+import local_tools
 import quality_gate
 import telemetry
 
@@ -116,6 +117,10 @@ def local_model_of(model):
     model = str(model or "")
     return model[6:] if model.startswith("local:") else ""
 
+
+# 2.8 로컬 도구 호출: 이 목적의 단계는 Ollama tool calling으로 고르게 한다(모델이 'tools'를 지원할 때). 거절한 모델은 기억해 빼낸다
+TOOL_PURPOSES = ("agent_step", "code_agent_step")
+NO_TOOLS = set()
 
 # 2.6.1 문맥 창: 요청마다 필요한 만큼 키운다(모델 한도·메모리 안에서). 그래도 넘치면 가운데(오래된 기록)를 줄인다
 CTX_STEPS = (8192, 16384, 32768, 65536, 131072)
@@ -337,13 +342,21 @@ class AdaptiveEngine:
     def _rates(self):
         return ((self.config or {}).get("telemetry") or {}).get("rates") or {}
 
-    def _local(self, model, prompt, images, on_delta, json_format, num_ctx):
+    def _local(self, model, prompt, images, on_delta, json_format, num_ctx, tools=None):
         p = self.runtime.provider()
         req = local_ai.LocalRequest(model=model, prompt=prompt, images=list(images or []), timeout=600,
-                                    num_ctx=num_ctx, json_format=json_format)
+                                    num_ctx=num_ctx, json_format=json_format, tools=tools or None)
         start = time.monotonic()
         try:
-            res = p.stream(req, on_delta, self.cancelled)
+            try:
+                res = p.stream(req, on_delta, self.cancelled)
+            except local_ai.LocalAIError as e:
+                # 2.8: 도구 호출을 못 하는 모델·실행기면 이 모델은 다음부터 예전처럼(JSON 글) 한다
+                if not tools or "tool" not in str(e).lower() or e.kind == "context":
+                    raise
+                NO_TOOLS.add(model)
+                req.tools, req.json_format = None, True
+                res = p.stream(req, on_delta, self.cancelled)
         except local_ai.LocalAIError as e:
             telemetry.record("local_inference", model=f"local:{model}", ms=int((time.monotonic() - start) * 1000), ok=False,
                              error=e.kind, area=self.area_hint)
@@ -352,6 +365,17 @@ class AdaptiveEngine:
                          input_tokens=res.input_tokens, output_tokens=res.output_tokens, tokens_per_s=res.tokens_per_s,
                          load_ms=res.load_ms, done_reason=res.done_reason)
         return res
+
+    def _step_tools(self, model, purpose, prompt):
+        """2.8: 에이전트 단계면 프롬프트의 도구 줄로 Ollama 도구 정의를 만든다(모델이 도구 호출을 지원할 때만)."""
+        if purpose not in TOOL_PURPOSES or model in NO_TOOLS:
+            return None
+        try:
+            if not self.runtime.capabilities(model).get("tools"):
+                return None
+        except Exception:
+            return None
+        return local_tools.tools_from_prompt(prompt) or None
 
     def _judge(self, a, text):
         """2.7: 규칙·글자 분류가 놓치는 자연스러운 요청을 이 PC의 작은 로컬 모델이 판정한다(로컬·Cloud를 둘 다 쓸 수 있을 때만).
@@ -448,7 +472,7 @@ class AdaptiveEngine:
     # ---- 본체 ----
 
     def ask(self, prompt, purpose="chat", task_text="", on_delta=None, images=None, side_effects=False, attachments=False,
-            cache_prefix=0):
+            cache_prefix=0, augment=None):
         """cache_prefix: prompt의 앞부분 몇 글자가 호출마다 같은지(에이전트 단계의 지시·도구·대화). 프롬프트 캐싱을 켰을 때만 쓴다."""
         started = time.monotonic()
         self._cache_prefix = int(cache_prefix or 0)
@@ -508,6 +532,17 @@ class AdaptiveEngine:
         if route.provider == "light":
             record.update(api_call=True, est_cost=route.est_cost, chain=["light"])
             return self._run_light(prompt, purpose, a, route, record, on_delta, images, started)
+        if augment is not None and purpose == "chat":
+            # 2.8 검색 후 답하기: 로컬 모델이 답하기로 정해진 요청에만 앱이 찾은 웹 결과를 붙인다(web_answer). 승격돼도 같은 근거를 쓴다
+            try:
+                block = augment()
+            except Exception:
+                block = ""
+            if block:
+                import web_answer
+
+                prompt = web_answer.insert(prompt, block)
+                record["web"] = True
         return self._run_local(prompt, purpose, a, route, record, on_delta, images, started)
 
     def _route(self, a, purpose="chat"):
@@ -583,7 +618,13 @@ class AdaptiveEngine:
             t0 = time.monotonic()
             try:
                 num_ctx, sent = self._fit_context(route.model, attempt_prompt, images, route_ctx, record, squeeze)
-                res = self._local(route.model, sent, images, on_delta, json_format, num_ctx)
+                tools = self._step_tools(route.model, purpose, sent)
+                res = self._local(route.model, sent, images, on_delta, json_format and not tools, num_ctx, tools)
+                if tools and res.tool_calls:
+                    action = local_tools.to_action(res.tool_calls, {t["function"]["name"] for t in tools})
+                    if action:
+                        res.text = action
+                        record["tool_calls"] = record.get("tool_calls", 0) + 1
             except local_ai.LocalAIError as e:
                 if e.kind == "context" and squeeze == 1.0 and not self.cancelled():
                     squeeze = 0.6

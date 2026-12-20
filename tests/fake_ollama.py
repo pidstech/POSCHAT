@@ -3,7 +3,7 @@
 """시험용 가짜 Ollama 서버. Ollama 기본 API(docs.ollama.com/api)의 응답 꼴을 흉내 낸다.
 
     /api/version · /api/tags · /api/show · /api/chat(NDJSON 스트림) · /api/pull · /api/delete · /api/ps
-server.replies에 답을 차례로 넣는다(문자열, 또는 {"text", "done_reason", "error", "drop", "delay", "status", "huge"}).
+server.replies에 답을 차례로 넣는다(문자열, 또는 {"text", "done_reason", "error", "drop", "delay", "status", "huge", "tool_calls"}).
 server.requests에 받은 요청(경로·헤더·본문)이 남는다.
 """
 import json
@@ -136,6 +136,9 @@ class Handler(BaseHTTPRequestHandler):
             rows = [{"model": body["model"], "message": {"role": "assistant", "content": p}, "done": False} for p in pieces]
             if reply.get("error"):
                 rows.append({"error": reply["error"]})
+            if reply.get("tool_calls"):   # 2.8: 도구 호출(Ollama는 마지막 앞 조각의 message.tool_calls로 준다)
+                rows.append({"model": body["model"], "message": {"role": "assistant", "content": "", "tool_calls": reply["tool_calls"]},
+                             "done": False})
             rows.append({"model": body["model"], "message": {"role": "assistant", "content": ""}, "done": True,
                          "done_reason": reply.get("done_reason", "stop"), "prompt_eval_count": 42, "eval_count": len(pieces),
                          "eval_duration": 500_000_000, "load_duration": 20_000_000})

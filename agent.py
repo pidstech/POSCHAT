@@ -563,7 +563,7 @@ class Agent:
 
     step_purpose = "agent_step"       # CodeAgent는 code_agent_step
 
-    def _ask(self, prompt, on_delta=None, images=None, purpose="chat", cache_prefix=0):
+    def _ask(self, prompt, on_delta=None, images=None, purpose="chat", cache_prefix=0, augment=None):
         """cache_prefix: prompt의 앞부분 몇 글자가 단계마다 같은지(프롬프트 캐싱을 켰을 때만 쓴다)."""
         cache_prefix = cache_prefix if self.prompt_cache else 0
         if self.engine is not None:
@@ -571,7 +571,8 @@ class Agent:
 
             try:
                 reply = self.engine.ask(prompt, purpose=purpose, task_text=self._task_text, on_delta=on_delta, images=images,
-                                        attachments=bool(self.attachment_blocks or images), cache_prefix=cache_prefix)
+                                        attachments=bool(self.attachment_blocks or images), cache_prefix=cache_prefix,
+                                        **({"augment": augment} if augment else {}))
             except adaptive_engine.AdaptiveError as e:
                 raise ApiError(str(e)) from e
         else:
@@ -764,7 +765,20 @@ class Agent:
         parts += self.attachment_blocks
         parts.append("[현재 요청]\n" + task)
         self.on_status("답변을 작성하는 중...")
-        return self._ask("\n\n".join(parts), on_delta=self.on_delta, images=self.images, purpose="chat")
+        return self._ask("\n\n".join(parts), on_delta=self.on_delta, images=self.images, purpose="chat", augment=self._web_augment(task))
+
+    def _web_augment(self, task):
+        """2.8 채팅 모드 '검색 후 답하기': 최신 정보가 필요한 요청이면, 로컬 모델이 답하게 됐을 때 엔진이 부를 검색 함수."""
+        import web_answer
+
+        if not self.web or self.engine is None or not web_answer.needs_web(task):
+            return None
+
+        def augment():
+            block, _ = web_answer.context(task, on_status=self.on_status, on_tool=self.on_tool)
+            self.on_status("답변을 작성하는 중...")
+            return block
+        return augment
 
     # ---- 에이전트 루프 ----
 
