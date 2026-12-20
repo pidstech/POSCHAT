@@ -185,6 +185,7 @@ function featureToggle(features, name, note) {
   return h("label", { class: "feature-toggle" },
     checkbox(f.enabled, async (on) => {
       await hubCall(api().set_feature(name, on), on ? `${f.label}을(를) 켰습니다` : `${f.label}을(를) 껐습니다`);
+      if (name === "desktop" && window.renderDesktopToggle) renderDesktopToggle(on && S.desktopSupported);
       renderHub();
     }),
     h("span", {}, h("b", {}, f.label), note ? h("small", {}, note) : null));
@@ -334,6 +335,9 @@ async function renderConnectors(panel) {
     h("p", { class: "hub-intro" }, "외부 서비스를 연결하면 에이전트 모드에서 그 서비스의 도구를 씁니다. 커넥터는 기본으로 꺼져 있고, ",
       "켠 커넥터의 도구만 모델에게 보입니다. 쓰기는 승인을 받고, 메일 전송·리뷰 제출 같은 작업은 매번 묻습니다."),
     featureToggle(data.features, "connectors", "끄면 모든 커넥터를 한 번에 멈춥니다(설정은 남습니다)."),
+    S.desktopSupported ? featureToggle(data.features, "desktop",
+      "켜면 위쪽에 '컴퓨터 조작' 스위치가 생깁니다. 조작은 묻지 않고 실행되니 맡길 일만 보내세요. "
+      + "멈추기: Ctrl+Alt+Esc 또는 마우스를 화면 왼쪽 위 모서리로. 관리자 권한 창·로그인 화면은 조작하지 못합니다.") : null,
     h("small", { class: "muted block" }, `인증 정보 저장 위치: ${backend}. 토큰은 설정 파일·동기화·로그에 들어가지 않습니다.`),
     ...Object.entries(groups).map(([group, items]) => h("section", { class: "hub-group" },
       h("h3", {}, group),

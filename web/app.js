@@ -808,6 +808,13 @@ function renderWorkspaceChip() {
   chip.title = ws.path ? `${ws.path}\n클릭해서 바꾸기` : "작업 폴더를 고르면 에이전트가 파일을 다룰 수 있습니다";
 }
 
+// 2.5 컴퓨터 조작 스위치: Windows에서 '연결·도구 → 커넥터'의 기능을 켰을 때만 보인다. 앱을 다시 열면 꺼진 채로 시작한다
+function renderDesktopToggle(available) {
+  S.desktopAvailable = !!available;
+  $("#desktop-label").hidden = !S.desktopAvailable;
+  if (!S.desktopAvailable) $("#desktop-toggle").checked = false;
+}
+
 async function send() {
   if (S.busy) {
     await api().stop(S.currentId);
@@ -848,7 +855,8 @@ async function send() {
   }
   hideSlash();
   const sentId = S.currentId;
-  const res = await api().send(sentId, text, $("#agent-toggle").checked, ready.map((a) => a.id));
+  const desktop = !!(S.desktopAvailable && $("#desktop-toggle").checked);
+  const res = await api().send(sentId, text, $("#agent-toggle").checked, ready.map((a) => a.id), desktop);
   if (!res.ok) {
     toast(res.error);
     if (res.need_key) showSettings();
@@ -2114,6 +2122,8 @@ function applyState(state) {
   S.poAvailable = !!state.po_available;
   if (state.attach_limits) S.attachLimits = state.attach_limits;
   $("#agent-toggle").checked = !!state.config.agent_mode;
+  S.desktopSupported = !!state.desktop_supported;
+  renderDesktopToggle(!!state.desktop_available);
   if (window.adaptiveRefreshModels) adaptiveRefreshModels();  // 1.17: 로컬 모델 목록(자동 선택을 켰을 때만, 기다리지 않는다)
   renderThreadModel();
   renderSidebar();
@@ -2225,6 +2235,9 @@ function bindUI() {
     S.thread = thread;
     S.threads = await api().list_threads();
     renderSidebar();
+  });
+  $("#desktop-toggle").addEventListener("change", (e) => {
+    if (e.target.checked) toast("컴퓨터 조작을 켰습니다. 보내면 POSCHAT 창이 최소화되고 AI가 묻지 않고 조작합니다. 멈추기: Ctrl+Alt+Esc");
   });
   $("#agent-toggle").addEventListener("change", (e) => {
     S.config.agent_mode = e.target.checked;

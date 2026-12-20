@@ -257,6 +257,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         self._events = ui_events.EventPump(self._send_event)
         self._busy = False
         self._browser_owner = None  # 화면 하나를 여러 에이전트가 동시에 조작하지 않게 한다
+        self._desktop_owner = None  # 2.5: 컴퓨터 조작도 한 번에 한 대화만
         self._chat_runs = {}  # 대화별 실행·취소·이번 실행 허용
         self._run_id = 0
         self._cancel = threading.Event()
@@ -429,6 +430,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             "default_chat_completions_url": api.DEFAULT_CHAT_COMPLETIONS_URL,
             "credit": self._credit,
             "po_available": stt.available()[0],
+            "desktop_supported": __import__("desktop_win").SUPPORTED,   # 2.5 컴퓨터 조작(Windows)
+            "desktop_available": self._desktop_available(),
         }
 
     # ---- 스레드 ----
@@ -1378,7 +1381,26 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
 
     # ---- 대화 실행 ----
 
-    def send(self, thread_id, text, agent_mode, attachment_ids=None):
+    def _desktop_available(self):
+        """2.5 컴퓨터 조작을 쓸 수 있는지: Windows이고 기능을 켰을 때."""
+        import desktop_win
+        return desktop_win.SUPPORTED and connectors.feature_enabled(self._config, "desktop")
+
+    def _desktop_refusal(self, thread_model):
+        if not self._desktop_available():
+            return "컴퓨터 조작은 Windows에서 설정 → 기능의 '컴퓨터 조작'을 켜야 쓸 수 있습니다."
+        if adaptive_engine.local_only(self._config):
+            return "Local Only 정책에서는 컴퓨터 조작을 쓸 수 없습니다(화면 이미지를 Cloud 모델로 보내야 합니다)."
+        if self._thread_routed(thread_model):   # 로컬 모델은 화면 이미지를 보지 못한다
+            return "컴퓨터 조작은 Cloud 모델을 고른 대화에서만 쓸 수 있습니다. 대화 위의 모델을 '자동'·로컬이 아닌 모델로 바꾸세요."
+        if self._thread_api_settings({"model": thread_model}).mode == "a1":
+            return "지금 API 방식(a1)은 이미지를 보낼 수 없어 컴퓨터 조작을 쓸 수 없습니다. 설정에서 API 방식을 바꾸세요."
+        with self._lock:
+            if self._desktop_owner is not None:
+                return "다른 대화에서 컴퓨터 조작이 진행 중입니다. 끝나거나 멈춘 뒤에 다시 보내세요."
+        return ""
+
+    def send(self, thread_id, text, agent_mode, attachment_ids=None, desktop=False):
         text = (text or "").strip()
         attachment_ids = [str(a) for a in attachment_ids or []]
         if not text and not attachment_ids:
@@ -1409,6 +1431,11 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             return {"ok": False, "need_key": True, "error": self._missing_key_error()}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread_model):
             return {"ok": False, "error": "Local Only 정책이라 이 대화의 Cloud 모델을 부르지 않습니다. 대화 위의 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
+        desktop = bool(desktop) and command is None
+        if desktop:
+            refusal = self._desktop_refusal(thread_model)
+            if refusal:
+                return {"ok": False, "error": refusal}
 
         with self._lock:
             if thread_id in self._chat_runs:
@@ -1433,7 +1460,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
 
         threading.Thread(target=self._work, daemon=True,
                          args=(run_id, thread_id, history, task, bool(agent_mode), forced, api_key, workspace,
-                               attached, command)).start()
+                               attached, command, desktop)).start()
         return {"ok": True, "message": msg, "title": thread["title"]}
 
     def _work(self, run_id, thread_id, *args):
@@ -1449,12 +1476,15 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             with self._lock:
                 if self._browser_owner is run:
                     self._browser_owner = None
+                if self._desktop_owner is run:
+                    self._desktop_owner = None
                 if self._chat_runs.get(thread_id) is run:
                     self._chat_runs.pop(thread_id)
                 self._busy = bool(self._chat_runs)
             self._push({"type": "done", "thread_id": thread_id, "workspace": self._workspace_info()})
 
-    def _chat_work(self, run_id, thread_id, history, task, agent_mode, forced, api_key, workspace, attached=(), command=None):
+    def _chat_work(self, run_id, thread_id, history, task, agent_mode, forced, api_key, workspace, attached=(), command=None,
+                   desktop=False):
         run = self._chat_runs[thread_id]
         manager = run["mcp"]
 
@@ -1496,6 +1526,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             browser = self._browser_for_agent() if self._browser_owner is None else None
             if browser is not None:
                 self._browser_owner = run
+            desktop_agent_ = None
+            if desktop and self._desktop_owner is None:
+                desktop_agent_ = self._make_desktop_agent(thread_id, alive)
+                self._desktop_owner = run
         agent = Agent(
             api_key=api_key,
             workspace=workspace,
@@ -1525,9 +1559,12 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             prompt_cache=adaptive_engine.settings(self._config)["prompt_cache"],
             # 1.18.1: 웹 검색·읽기·논문 찾기(기능 끄기 또는 Local Only의 외부 도구 막기면 없음)
             web=connectors.feature_enabled(self._config, "web") and not block_tools,
+            desktop=desktop_agent_,
         )
         started, outcome = time.monotonic(), "done"
         try:
+            if desktop_agent_ is not None:
+                desktop_agent_.start(hide_app=bool(self._config.get("desktop_hide_app", True)))
             if command == "profile":
                 answer = agent.update_profile(task, attached)
             else:
@@ -1555,6 +1592,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             if alive():
                 self._add(thread_id, "error", f"{type(e).__name__}: {e}")
         finally:
+            if desktop_agent_ is not None:
+                desktop_agent_.finish()
+                if desktop_agent_.stopped and alive():
+                    self._add(thread_id, "tool", f"⏹ 컴퓨터 조작을 멈췄습니다: {desktop_agent_.stopped}", detail="")
             if agent.browser is not None:
                 agent.browser.watch = None
             if getattr(agent, "_browser_agent", None) is not None:
@@ -1573,6 +1614,24 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                              ms=int((time.monotonic() - started) * 1000),
                              outcome=outcome, steps=agent.steps, tools=len(agent.tools_run), routed=engine is not None)
             self._sync_schedule(20)  # 대화가 끝나면 잠시 뒤 동기화(켰을 때만)
+
+    def _make_desktop_agent(self, thread_id, alive):
+        """2.5: 이번 실행의 컴퓨터 조작(desktop_agent). 진행 상황은 채팅 상태 줄에 보인다."""
+        import desktop_agent
+        import desktop_win
+
+        verbs = {"click": "누르는 중", "type": "입력하는 중", "key": "키 누르는 중", "drag": "끄는 중"}
+
+        def progress(info):
+            if not alive():
+                return
+            self._push({"type": "desktop", "thread_id": thread_id, **info})
+            if info.get("status") == "running" and info.get("action") in verbs:
+                self._push({"type": "status", "thread_id": thread_id,
+                            "text": f"🖥 컴퓨터 조작: {verbs[info['action']]} {info.get('summary', '')} "
+                                    f"({info.get('count', 0)}/{info.get('limit', 0)}) · 멈추기: Ctrl+Alt+Esc"})
+
+        return desktop_agent.DesktopAgent(desktop_win.WinDesktop(), on_progress=progress, cancelled=lambda: not alive())
 
     def _confirm(self, thread_id, kind, title, detail, alive, session_allow=None):
         """kind: edit(파일 수정)·run(명령·외부 도구)·write(커넥터 쓰기)는 설정으로 자동 허용할 수 있고,
@@ -1652,6 +1711,8 @@ def selftest():
     ok = lab_results.to_number("1.5") == (1.5, "ok") and "data-poschat-id" in browser_agent.SNAPSHOT_SCRIPT \
         and lab_store.SCHEMA_VERSION >= 1 and code_agent.APPROVALS
     lines.append(f"lab-agents: {'OK' if ok else 'FAIL'}")
+    import desktop_win   # 2.5 컴퓨터 조작: Windows면 화면을 한 번 작게 찍어 본다
+    lines.append(f"desktop: {desktop_win.selfcheck()}")
     # 1.17: Adaptive AI 모듈이 함께 묶였는지(로컬 AI가 없어도 라우터·검증기는 돈다)
     import adaptive_router
     import local_ai
