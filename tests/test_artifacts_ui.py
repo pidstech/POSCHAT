@@ -104,6 +104,12 @@ class ArtifactUiTests(unittest.TestCase):
         self.bridge._add(tid, "assistant", V1)
         self.bridge._add(tid, "user", "글자 키워 줘")
         self.bridge._add(tid, "assistant", V2)
+        # _add가 보낸 'message' 이벤트가 페이지를 연 뒤 늦게 도착하면 같은 메시지가 한 번 더 붙는다(느린 CI): 미리 비운다
+        import time
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and len([e for e in self.events if e.get("type") == "message"]) < 4:
+            time.sleep(0.05)
+        self.events.clear()
         with sync_playwright() as p:
             browser = p.chromium.launch(**({"executable_path": CHROMIUM} if CHROMIUM else {}))
             page = browser.new_page(viewport={"width": 1400, "height": 900})
