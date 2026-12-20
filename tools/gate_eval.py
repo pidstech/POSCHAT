@@ -13,6 +13,7 @@
 missed_local(로컬로 충분한데 Cloud로 — 크레딧 낭비), 작업·난이도 정확도, JSON 형식 성공률, 판정 시간(중앙값·p95).
 """
 import argparse
+import dataclasses
 import json
 import statistics
 import sys
@@ -103,7 +104,9 @@ def main(argv=None):
               "results": {k: score(v) for k, v in rows.items()},
               "errors": {k: [{"text": r["text"], "label": r["label"], "provider": r["provider"], "task": r["task"],
                               "difficulty": r["difficulty"], "method": r["method"]}
-                             for r in v if (r["provider"] == "local") != (r["label"] == "local_ok")] for k, v in rows.items()}}
+                             for r in v if (r["provider"] == "local") != (r["label"] == "local_ok")] for k, v in rows.items()},
+              # 사례별 판정(다음 튜닝·거부권 방식 모의 실험용)
+              "verdicts": {t: (dataclasses.asdict(v) if v else None) for t, v in (verdicts or {}).items()}}
     print(f"평가 세트 {len(CASES)}개 · 정책 {args.policy}" + (f" · 판정 모델 {args.model}" if args.model else " · 모델 없음(기준선)"))
     if timing:
         print(f"판정 시간 중앙값 {timing['median_ms']}ms · p95 {timing['p95_ms']}ms · JSON 성공 {timing['json_ok']:.1%}")

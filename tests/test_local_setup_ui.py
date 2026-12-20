@@ -89,6 +89,13 @@ class LocalSetupUiTests(unittest.TestCase):
                 self.assertEqual(rec.get_attribute("data-model"), "qwen3.5:4b")
                 self.assertTrue(rec.locator("input").is_checked())
                 self.assertIn("느릴 수 있음", dlg.locator(".setup-card[data-model='qwen3.5:27b']").inner_text())
+                # 2.7 Mamba 계열: 묶음 제목 아래, 추천되지 않음, 이미지 X·라이선스 표시
+                self.assertIn("Mamba 계열", dlg.locator(".setup-group").inner_text())
+                nemo = dlg.locator(".setup-card[data-model='nemotron-3-nano:30b']").inner_text()
+                self.assertIn("이미지 X", nemo)
+                self.assertIn("한국어 약함", nemo)
+                self.assertIn("NVIDIA Open Model License", nemo)
+                self.assertEqual(dlg.locator(".setup-card.recommended[data-model^='granite4']").count(), 0)
                 self.assertIn("실행 중", dlg.inner_text())
                 if self.shots:
                     os.makedirs(self.shots, exist_ok=True)

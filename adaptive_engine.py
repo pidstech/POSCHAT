@@ -23,6 +23,7 @@ import threading
 import time
 
 import adaptive_cost
+import adaptive_gate
 import adaptive_router as router
 import connectors
 import local_ai
@@ -454,7 +455,7 @@ class AdaptiveEngine:
         a = router.analyze(prompt, task_text, purpose, images=bool(images), attachments=attachments, side_effects=side_effects)
         manual_local = local_model_of(self.mode)
         judge = None
-        if not manual_local and purpose == "chat" and self.cloud_available:
+        if adaptive_gate.ENABLED and not manual_local and purpose == "chat" and self.cloud_available:
             a, judge = self._judge(a, task_text or prompt)
         record = {"purpose": purpose, "task": a.task, "difficulty": a.difficulty, "policy": self.s["policy"], "attempts": [],
                   "task_label": router.TASK_LABELS.get(a.task, a.task), "difficulty_label": router.DIFF_LABELS.get(a.difficulty, ""),

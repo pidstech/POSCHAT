@@ -20,6 +20,10 @@ from dataclasses import dataclass
 import adaptive_router as router
 import local_ai
 
+# 2.7.0: 기본으로 끈다. CI 실측(CPU, 평가 세트 134개)에서 Qwen3.5 0.8B는 작업 43%·난이도 30%만 맞히고 거의 모두를 Cloud로 보냈다
+# (로컬 비율 1.5%, 라우팅 0.418 < 규칙 라우터 0.642), 판정 한 번 약 4초. 2B·4B는 시간 제한 안에 답하지 못했다.
+# 판정 정확도를 올린 뒤(프롬프트·거부권 방식·GPU 실측) 켠다. 평가: tools/gate_eval.py, CI gate-eval.
+ENABLED = False
 GATE_TIMEOUT = 8.0          # 판정 한 번의 시간 제한(초). 넘으면 판정 없이 간다
 GATE_SLOW = 2.5             # 이보다 평균이 느리면 '분류 불확실'일 때만 판정한다
 GATE_MIN_CONFIDENCE = 0.5

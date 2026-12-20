@@ -73,6 +73,9 @@ class ParseTests(unittest.TestCase):
 
 class EngineTests(unittest.TestCase):
     def setUp(self):
+        p = patch.object(adaptive_gate, "ENABLED", True)   # 2.7.0은 기본으로 끔: 켰을 때의 동작을 본다
+        p.start()
+        self.addCleanup(p.stop)
         self.iso = isolated_app_dir()
         self.iso.__enter__()
         self.addCleanup(self.iso.__exit__, None, None, None)
@@ -116,6 +119,12 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(ev["applied"])
         self.assertEqual((ev["task"], ev["model"]), ("research", "local:qwen3.5:0.8b"))
         self.assertNotIn("계약서", json.dumps(ev, ensure_ascii=False))   # 기록에 요청 글을 남기지 않는다
+
+    def test_disabled_by_default_calls_no_gate(self):
+        with patch.object(adaptive_gate, "ENABLED", False):
+            text = "이거 어떻게 생각해?"
+            self.engine().ask(text, task_text=text)
+        self.assertNotIn("qwen3.5:0.8b", [b["model"] for b in self.chats()])   # 판정 모델을 부르지 않는다
 
     def test_gate_keeps_easy_chat_local_and_caches(self):
         text = "이거 어떻게 생각해?"   # 분류 불확실 → 예전에는 Cloud

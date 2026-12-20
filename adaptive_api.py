@@ -11,6 +11,7 @@ import threading
 import time
 
 import adaptive_cost
+import adaptive_gate
 import adaptive_engine
 import adaptive_router
 import api
@@ -310,7 +311,7 @@ class AdaptiveApi:
         return {"ok": True, "supported": True, "resources": res, "disk_free": disk, "recommendation": rec,
                 "ollama": {"running": bool(health.get("ok")), "installed": bool(local_setup.ollama_paths()) or bool(health.get("ok")),
                            "version": health.get("version") or "", "loopback": local_setup.is_loopback(s["local"].get("endpoint"))},
-                "platform": sys.platform, "installed": installed,
+                "platform": sys.platform, "gate": adaptive_gate.ENABLED, "installed": installed,
                 "adaptive": {"enabled": s["enabled"], "policy": s["policy"], "default_model": s["local"].get("default_model") or ""},
                 "task": getattr(self, "_local_setup_task", None)}
 
@@ -399,6 +400,8 @@ class AdaptiveApi:
 
     def _setup_gate_model(self, rt, model, step, cancel):
         """2.7: Auto 판정용 작은 모델을 함께 받는다(실패해도 설정은 이어 간다 — 판정 없이도 Auto는 돈다). 판정 모델 이름 또는 ""."""
+        if not adaptive_gate.ENABLED:
+            return ""   # 2.7.0: Auto 판정을 끈 동안에는 판정 모델을 받지 않는다
         gate = local_setup.gate_for(model)
         if gate == model or gate in [m["id"] for m in rt.models()]:
             return gate
