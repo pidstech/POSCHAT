@@ -19,6 +19,10 @@ import time
 MAX_ACTIONS = 150
 MAX_SECONDS = 1200
 MAX_EDGE = 1280          # 모델에 보내는 화면 이미지의 긴 변(픽셀)
+LOCAL_EDGE = 1024        # 2.6 로컬 모델: 이미지가 작을수록 빨리 읽는다
+# 2.6 좌표계: "pixel"은 이미지 픽셀(Claude·GPT 등), "norm1000"은 가로·세로를 0~1000으로 나눈 비율 좌표
+# (Qwen 계열 비전 모델은 이렇게 학습돼 이쪽이 정확하다)
+COORD_MODES = ("pixel", "norm1000")
 MAX_TYPE = 2000
 MAX_WAIT = 10
 SETTLE = 0.5             # 동작 뒤 화면이 바뀔 시간(초)
@@ -38,8 +42,10 @@ def fit(width, height, edge=MAX_EDGE):
 class DesktopAgent:
     """에이전트 한 번 실행(Agent.run) 동안의 데스크톱 조작 상태."""
 
-    def __init__(self, backend, on_progress=None, cancelled=lambda: False, paused=None):
+    def __init__(self, backend, on_progress=None, cancelled=lambda: False, paused=None, coords="pixel", edge=MAX_EDGE):
         self.backend = backend
+        self.coords = coords if coords in COORD_MODES else "pixel"
+        self.edge = int(edge or MAX_EDGE)
         self.on_progress = on_progress    # (dict) -> None
         self.cancelled = cancelled
         self.paused = paused or threading.Event()
@@ -115,9 +121,11 @@ class DesktopAgent:
         """지금 화면 → (PNG 바이트, 모델에게 줄 설명). 동작 횟수에 세지 않는다."""
         self._check_stop()
         sw, sh = self.backend.screen_size()
-        iw, ih = fit(sw, sh)
+        iw, ih = fit(sw, sh, self.edge)
         png = self.backend.capture(iw, ih)
         self.screen, self.image_size = (sw, sh), (iw, ih)
+        if self.coords == "norm1000":
+            return png, f"화면 이미지 {iw}x{ih}. 좌표는 0~1000 비율 좌표입니다(왼쪽 위 0,0 · 오른쪽 아래 1000,1000)."
         return png, f"화면 이미지 {iw}x{ih}(실제 {sw}x{sh}). 좌표는 이 이미지 기준(왼쪽 위 0,0)입니다."
 
     def capture_b64(self):
@@ -133,7 +141,11 @@ class DesktopAgent:
         except (TypeError, ValueError):
             raise DesktopError(f"{name}는 숫자여야 합니다.")
         iw, ih = self.image_size
-        if not (0 <= fx < iw and 0 <= fy < ih):
+        if self.coords == "norm1000":
+            if not (0 <= fx <= 1000 and 0 <= fy <= 1000):
+                raise DesktopError(f"좌표 ({x}, {y})가 0~1000 밖입니다. 비율 좌표(0~1000)로 답하세요.")
+            fx, fy = min(fx * iw / 1000, iw - 0.5), min(fy * ih / 1000, ih - 0.5)
+        elif not (0 <= fx < iw and 0 <= fy < ih):
             raise DesktopError(f"좌표 ({x}, {y})가 화면 이미지({iw}x{ih}) 밖입니다.")
         sw, sh = self.screen
         px = min(sw - 1, int(round(fx * sw / iw)))

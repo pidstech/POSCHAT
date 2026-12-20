@@ -24,6 +24,7 @@ const ICONS = {
   clip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6L15 6.6"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>',
   user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+  speaker: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/><path d="m6.3 6.3 2.1 2.1M15.6 15.6l2.1 2.1M6.3 17.7l2.1-2.1M15.6 8.4l2.1-2.1"/></svg>',
   book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2Z"/><path d="M4 21V5"/><path d="M8 7h7"/></svg>',
@@ -515,6 +516,8 @@ function messageNode(msg) {
         route,
         h("div", { class: "msg-actions" },
           h("button", { title: "복사", html: ICONS.copy, onclick: () => copyText(msg.content) }),
+          window.voiceCanSpeak && voiceCanSpeak() ? h("button", { title: "소리로 읽기", "aria-label": "소리로 읽기", class: "speak-btn", html: ICONS.speaker,
+            onclick: () => voiceSpeak(msg.content, true) }) : null,
           feedbackButton(msg, 1), feedbackButton(msg, -1),
           h("button", { title: "부적절한 응답 신고", "aria-label": "부적절한 응답 신고", class: "report-btn", html: ICONS.flag,
             onclick: () => reportAiResponse({ content: msg.content, model: (msg.routing && msg.routing.model) || (S.thread && S.thread.model) || "" }) }),
@@ -941,6 +944,7 @@ window.onBackendEvent = (ev) => {
       if (ev.message.role === "assistant") endStreaming();
       S.thread.messages.push(ev.message);
       appendMessage(ev.message);
+      if (ev.message.role === "assistant" && window.voiceAutoRead) voiceAutoRead(ev.message.content);  // 2.6 읽어 주기
     }
   } else if (ev.type === "delta") {
     S.chatStreams.set(ev.thread_id, ev.text);
@@ -954,6 +958,9 @@ window.onBackendEvent = (ev) => {
     showConfirm(ev);
   } else if (ev.type === "po") {
     if (window.poEvent) poEvent(ev);
+    if (window.voicePoEvent) voicePoEvent(ev);
+  } else if (ev.type === "voice") {
+    if (window.voiceEvent) voiceEvent(ev);
   } else if (ev.type === "update") {
     updateEvent(ev);
   } else if (ev.type === "credit") {
@@ -1450,6 +1457,7 @@ function showSettings() {
     anthropicBox,
     openaiBox,
     window.adaptiveSettingsField ? adaptiveSettingsField() : null,
+    window.voiceSettingsField ? voiceSettingsField() : null,
     h("div", { class: "field" },
       h("label", { style: "display:flex;align-items:center;font-weight:600;cursor:pointer" }, stream, "답변을 받는 대로 표시 (스트리밍)"),
       h("small", {}, "일반 대화의 답변을 글자가 오는 대로 보여 줍니다. 에이전트 모드의 단계 진행은 그대로입니다.")),
@@ -2123,6 +2131,7 @@ function applyState(state) {
   if (state.attach_limits) S.attachLimits = state.attach_limits;
   $("#agent-toggle").checked = !!state.config.agent_mode;
   S.desktopSupported = !!state.desktop_supported;
+  if (window.voiceInit) voiceInit(state.voice || {});
   renderDesktopToggle(!!state.desktop_available);
   if (window.adaptiveRefreshModels) adaptiveRefreshModels();  // 1.17: 로컬 모델 목록(자동 선택을 켰을 때만, 기다리지 않는다)
   renderThreadModel();

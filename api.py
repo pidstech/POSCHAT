@@ -69,8 +69,10 @@ class _StrictCAAdapter(requests.adapters.HTTPAdapter):
 URL = "https://genai.postech.ac.kr/agent/api/a1/gpt"
 
 # 게이트웨이 Responses API에서 쓸 수 있는 GPT 모델(posicube-services/llm-agent-api README 기준)
+# 2.6: 기본(첫 줄)을 Claude Sonnet 5.5로(사용자 결정 2026-12-20)
 MODELS = [
-    ("gpt-5.1-gs-2025-11-13", "GPT-5.1 — 권장: 성능과 비용의 균형"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5 — 권장: 성능과 비용의 균형"),
+    ("gpt-5.1-gs-2025-11-13", "GPT-5.1"),
     ("gpt-5.2-gs-2025-12-11", "GPT-5.2 — 가장 좋은 성능, 비용 높음"),
     ("gpt-5-gs-2025-08-07", "GPT-5"),
     ("gpt-5-mini-gs-2025-08-07", "GPT-5 mini — 빠르고 저렴"),
@@ -78,10 +80,10 @@ MODELS = [
     ("gpt-6.1-sol", "GPT-6.1 Sol"),
     ("gpt-6-astra", "GPT-6 Astra"),
     ("claude-opus-5-5", "Claude Opus 5.5"),
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
     ("gemini-3.8-flash", "Gemini 3.8 Flash"),
 ]
-RESPONSES_MODELS = MODELS[:5]
+# Responses API(게이트웨이의 OpenAI Responses)는 GPT 모델만 받는다
+RESPONSES_MODELS = [m for m in MODELS if m[0].startswith("gpt-") and "-gs-" in m[0]]
 DEFAULT_MODEL = MODELS[0][0]
 MODEL_LABELS = dict(MODELS)
 # 1.9 이전 목록의 잘못된 모델 ID. 게이트웨이는 Claude를 점 대신 -로 쓴다(claude-opus-5-5).
@@ -178,7 +180,8 @@ def model_config_key(mode):
 
 def default_model(mode):
     """mode의 기본 모델 ID."""
-    return {ANTHROPIC_MODE: DEFAULT_ANTHROPIC_MODEL, OPENAI_MODE: DEFAULT_OPENAI_MODEL}.get(mode, DEFAULT_MODEL)
+    return {ANTHROPIC_MODE: DEFAULT_ANTHROPIC_MODEL, OPENAI_MODE: DEFAULT_OPENAI_MODEL,
+            "responses": RESPONSES_MODELS[0][0]}.get(mode, DEFAULT_MODEL)
 
 
 RESPONSES_PATH = "/responses"

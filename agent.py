@@ -96,7 +96,9 @@ DESKTOP_ACTION_DOC = (
     '{"action": "desktop_wait", "seconds": 2}  기다리기 (프로그램이 열리거나 불러오는 동안, 최대 10초)\n'
     '{"action": "desktop_windows"}  열린 창 목록(창 id·제목·프로그램)\n'
     '{"action": "desktop_focus", "window": "창 id 또는 제목 일부"}  그 창을 앞으로 가져오기')
-DESKTOP_RULE = ("- 컴퓨터 조작: [진행 기록]의 마지막 단계 뒤에 붙인 이미지가 지금 화면입니다. 좌표는 그 이미지의 픽셀 기준(왼쪽 위 0,0)이며, "
+DESKTOP_COORDS = {"pixel": "좌표는 그 이미지의 픽셀 기준(왼쪽 위 0,0)이며",
+                  "norm1000": "좌표는 이미지 크기와 관계없이 가로·세로를 0~1000으로 나눈 비율 좌표(왼쪽 위 0,0 · 오른쪽 아래 1000,1000)이며"}
+DESKTOP_RULE = ("- 컴퓨터 조작: [진행 기록]의 마지막 단계 뒤에 붙인 이미지가 지금 화면입니다. {coords}, "
                 "누를 곳의 가운데를 고르세요. 한 단계에 한 동작만 하고, 다음 단계에서 새 화면으로 결과를 확인하세요. "
                 "예상과 다르면 같은 동작을 되풀이하지 말고 다른 방법(단축키·창 전환·검색)을 쓰세요.\n"
                 "- 프로그램을 열 때는 desktop_key로 win을 누르고 이름을 입력한 뒤 enter가 가장 확실합니다. 창 전환은 desktop_windows → desktop_focus.\n"
@@ -891,7 +893,8 @@ class Agent:
             + ("\n" + DESKTOP_ACTION_DOC if self.desktop is not None else "") + "\n" + PAPER_ACTION_DOC,
             "[규칙]\n" + RULES + ("\n" + WEB_RULE if self.web else "") + ("\n" + MCP_RULE if self.mcp_servers else "")
             + ("\n" + BROWSER_RULE if self.browser else "")
-            + ("\n" + DESKTOP_RULE if self.desktop is not None else "")
+            + ("\n" + DESKTOP_RULE.replace("{coords}", DESKTOP_COORDS.get(getattr(self.desktop, "coords", "pixel"), DESKTOP_COORDS["pixel"]))
+               if self.desktop is not None else "")
             + "\n" + connectors.UNTRUSTED_RULE
             + ("\n" + AI_MEMORY_RULE.format(name=self.ai_memory.server.name) if self.ai_memory else ""),
             "[작업 폴더]\n" + (str(self.workspace) if self.workspace else "(없음 — 파일 단계(list·read·write 등)는 쓸 수 없습니다)"),

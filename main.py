@@ -33,6 +33,7 @@ import telemetry
 import ui_events
 import updates
 from adaptive_api import AdaptiveApi
+from voice_api import VoiceApi
 from app_core import ConfigMixin
 from browser_api import BrowserApi
 from code_agent import CodeAgentApi
@@ -226,7 +227,7 @@ def _installed_package_licenses():
     return sorted(items, key=lambda x: x["name"].lower())
 
 
-class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi, ConfigMixin):
+class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi, VoiceApi, ConfigMixin):
     """JS에서 호출하는 API. 밑줄로 시작하는 이름은 JS에 노출되지 않는다. '연결·도구' 창의 API는 WorkspaceApi,
     브라우저는 BrowserApi(1.13), 논문은 PaperApi(1.14), 코드 편집기는 CodeApi(1.15),
     Code 에이전트는 CodeAgentApi(1.16), 실험 기록은 LabApi(1.16), AI 실행 정책·로컬 AI는 AdaptiveApi(1.17),
@@ -432,6 +433,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             "po_available": stt.available()[0],
             "desktop_supported": __import__("desktop_win").SUPPORTED,   # 2.5 컴퓨터 조작(Windows)
             "desktop_available": self._desktop_available(),
+            "voice": {"available": stt.available()[0], "options": self._voice_options()},   # 2.6 음성 입출력
         }
 
     # ---- 스레드 ----
@@ -1389,11 +1391,11 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
     def _desktop_refusal(self, thread_model):
         if not self._desktop_available():
             return "컴퓨터 조작은 Windows에서 설정 → 기능의 '컴퓨터 조작'을 켜야 쓸 수 있습니다."
-        if adaptive_engine.local_only(self._config):
-            return "Local Only 정책에서는 컴퓨터 조작을 쓸 수 없습니다(화면 이미지를 Cloud 모델로 보내야 합니다)."
-        if self._thread_routed(thread_model):   # 로컬 모델은 화면 이미지를 보지 못한다
-            return "컴퓨터 조작은 Cloud 모델을 고른 대화에서만 쓸 수 있습니다. 대화 위의 모델을 '자동'·로컬이 아닌 모델로 바꾸세요."
-        if self._thread_api_settings({"model": thread_model}).mode == "a1":
+        # 2.6: 로컬 모델도 조작한다(이미지를 읽는 모델이어야 한다)
+        local_model, why = self._desktop_local(thread_model)
+        if why:
+            return why
+        if not local_model and self._thread_api_settings({"model": thread_model}).mode == "a1":
             return "지금 API 방식(a1)은 이미지를 보낼 수 없어 컴퓨터 조작을 쓸 수 없습니다. 설정에서 API 방식을 바꾸세요."
         with self._lock:
             if self._desktop_owner is not None:
@@ -1528,7 +1530,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                 self._browser_owner = run
             desktop_agent_ = None
             if desktop and self._desktop_owner is None:
-                desktop_agent_ = self._make_desktop_agent(thread_id, alive)
+                desktop_agent_ = self._make_desktop_agent(thread_id, alive, self._desktop_local(thread.get("model"))[0])
                 self._desktop_owner = run
         agent = Agent(
             api_key=api_key,
@@ -1615,8 +1617,9 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                              outcome=outcome, steps=agent.steps, tools=len(agent.tools_run), routed=engine is not None)
             self._sync_schedule(20)  # 대화가 끝나면 잠시 뒤 동기화(켰을 때만)
 
-    def _make_desktop_agent(self, thread_id, alive):
-        """2.5: 이번 실행의 컴퓨터 조작(desktop_agent). 진행 상황은 채팅 상태 줄에 보인다."""
+    def _make_desktop_agent(self, thread_id, alive, local_model=""):
+        """2.5: 이번 실행의 컴퓨터 조작(desktop_agent). 진행 상황은 채팅 상태 줄에 보인다.
+        2.6: 로컬 모델이 맡으면 이미지를 조금 줄이고(LOCAL_EDGE), Qwen3 계열은 0~1000 비율 좌표로 답하게 한다."""
         import desktop_agent
         import desktop_win
 
@@ -1631,7 +1634,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                             "text": f"🖥 컴퓨터 조작: {verbs[info['action']]} {info.get('summary', '')} "
                                     f"({info.get('count', 0)}/{info.get('limit', 0)}) · 멈추기: Ctrl+Alt+Esc"})
 
-        return desktop_agent.DesktopAgent(desktop_win.WinDesktop(), on_progress=progress, cancelled=lambda: not alive())
+        coords = "norm1000" if local_model.lower().startswith(("qwen3", "qwen3.5")) else "pixel"
+        return desktop_agent.DesktopAgent(desktop_win.WinDesktop(), on_progress=progress, cancelled=lambda: not alive(),
+                                          coords=coords,
+                                          edge=desktop_agent.LOCAL_EDGE if local_model else desktop_agent.MAX_EDGE)
 
     def _confirm(self, thread_id, kind, title, detail, alive, session_allow=None):
         """kind: edit(파일 수정)·run(명령·외부 도구)·write(커넥터 쓰기)는 설정으로 자동 허용할 수 있고,

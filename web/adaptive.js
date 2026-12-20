@@ -396,7 +396,10 @@ async function showAdaptive() {
       "켜도 대화 위에서 직접 고른 모델은 바꾸지 않습니다. 새 대화는 '자동'으로 시작합니다."),
     check(enabled, "자동 모델 선택 켜기", "끄면 예전처럼 대화마다 고른 Cloud 모델만 씁니다."),
     section("정책", ...policyBoxes),
-    section("로컬 AI (Ollama)", statusLine,
+    section("로컬 AI (Ollama)",
+      h("div", { class: "row" }, h("small", { style: "flex:1;margin:0" }, "처음이면 간편 설정으로 이 PC에 맞는 모델을 바로 받으세요."),
+        h("button", { class: "btn primary", type: "button", onclick: () => showLocalSetup() }, "간편 설정")),
+      statusLine,
       h("div", { class: "field" }, h("label", {}, "주소"), h("div", { class: "row" }, endpoint, testBtn),
         h("label", { style: "display:flex;align-items:center;font-size:13px;margin-top:6px;cursor:pointer" }, remote, "다른 PC의 Ollama 허용(원격)"),
         h("small", {}, "기본은 이 PC(127.0.0.1)만 씁니다. 원격은 사설망(http)이나 인터넷(https만)에 둔 서버를 직접 허용할 때만 씁니다. ",
@@ -513,15 +516,165 @@ function adaptiveEvent(ev) {
   } else if (ev.kind === "pull_error") {
     toast(ev.error);
     ADAPT.afterPull ? ADAPT.afterPull(false, ev.error) : (ADAPT.pull = null);
+  } else if (ev.kind === "setup" || ev.kind === "setup_done" || ev.kind === "setup_error") {
+    if (ADAPT.setup) ADAPT.setup.event(ev);
+    else if (ev.kind === "setup_done") { toast(`${ev.model} 모델을 쓸 준비가 됐습니다`); if (ev.app) applyState(ev.app); adaptiveRefreshModels(); }
+    else if (ev.kind === "setup_error" && ev.error_kind !== "cancelled") toast(ev.error);
   }
+}
+
+/* ---------- 로컬 모델 간편 설정(2.6) ----------
+   이 PC 사양 → 추천 모델 하나 → '설치하고 쓰기' 한 번(Ollama 설치·켜기 → 모델 받기 → 기본 로컬 모델·자동 선택). */
+
+const SETUP_STEPS = [["ollama", "Ollama 준비"], ["model", "모델 받기"], ["settings", "설정"]];
+
+async function showLocalSetup() {
+  let st;
+  try {
+    st = await api().local_setup_state();
+  } catch (e) {
+    return toast(`로컬 모델 정보를 불러오지 못했습니다: ${e.message || e}`);
+  }
+  if (!st.supported) return toast("이 기기에서는 로컬 AI를 쓸 수 없습니다.");
+  const rec = st.recommendation;
+  const res = st.resources || {};
+  const gpu = (res.gpus || []).map((g) => `${g.name} (VRAM ${fmtBytes(g.vram_total)})`).join(", ");
+  const spec = [res.ram_total ? `RAM ${fmtBytes(res.ram_total)}` : "RAM 알 수 없음",
+    gpu || (res.apple_silicon ? "Apple Silicon" : "GPU 없음(또는 NVIDIA 아님)"),
+    st.disk_free != null ? `남은 디스크 ${fmtBytes(st.disk_free)}` : null].filter(Boolean).join(" · ");
+
+  let chosen = rec.pick;
+  const name = `local-setup-${Date.now()}`;
+  const cards = rec.options.map((o) => {
+    const radio = h("input", { type: "radio", name, value: o.id, disabled: !o.disk_ok, style: "width:auto;margin:3px 10px 0 0" });
+    radio.checked = o.id === chosen;
+    radio.addEventListener("change", () => { chosen = o.id; renderAction(); });
+    const tags = [o.recommended ? h("span", { class: "setup-tag rec" }, "추천") : null,
+      o.installed ? h("span", { class: "setup-tag have" }, "받아 둠") : null,
+      !o.fits ? h("span", { class: "setup-tag warn" }, "이 PC에는 느릴 수 있음") : null,
+      !o.disk_ok ? h("span", { class: "setup-tag warn" }, "디스크 부족") : null];
+    return h("label", { class: "setup-card" + (o.recommended ? " recommended" : ""), "data-model": o.id }, radio,
+      h("span", { class: "setup-card-text" },
+        h("b", {}, `${o.name} `, h("small", { class: "muted" }, `· ${o.tier} · ${o.size_label}`), ...tags),
+        h("small", {}, o.note)));
+  });
+  const enable = h("input", { type: "checkbox", style: "width:auto;margin:0 8px 0 0" });
+  enable.checked = true;
+
+  const o = st.ollama;
+  const win = st.platform === "win32";
+  const ollamaLine = h("small", { class: "muted block" }, !o.loopback ? "설정된 Ollama 주소가 이 PC가 아닙니다. 그 서버의 Ollama를 씁니다."
+    : o.running ? `Ollama ${o.version || ""} 실행 중`
+    : o.installed ? "Ollama가 설치되어 있습니다. 시작할 때 켭니다."
+    : win ? "Ollama(무료 로컬 AI 실행기)가 없어 함께 설치합니다. 공식 설치 파일의 서명을 확인한 뒤 설치합니다."
+    : "Ollama(무료 로컬 AI 실행기)를 먼저 설치해야 합니다. 시작하면 다운로드 방법을 안내합니다.");
+
+  const progress = h("div", { class: "setup-progress", hidden: true });
+  const action = h("div", { class: "setup-action" });
+  const startBtn = h("button", { class: "btn primary", type: "button", onclick: () => start() }, "설치하고 쓰기");
+  const stopBtn = h("button", { class: "btn", type: "button", hidden: true, onclick: () => api().local_setup_cancel() }, "멈춤");
+
+  function renderAction() {
+    const opt = rec.options.find((x) => x.id === chosen);
+    startBtn.textContent = opt && opt.installed ? "이 모델로 쓰기" : "설치하고 쓰기";
+    startBtn.disabled = !opt || !opt.disk_ok;
+  }
+  renderAction();
+
+  const steps = {};
+  function renderSteps(ev) {
+    progress.hidden = false;
+    if (ev) steps[ev.step] = ev;
+    const order = SETUP_STEPS.map(([id]) => id);
+    const at = ev ? order.indexOf(ev.step) : -1;
+    progress.replaceChildren(...SETUP_STEPS.map(([id, label], i) => {
+      const s = steps[id];
+      const state = s ? s.status : (i < at ? "done" : "wait");
+      const mark = state === "done" ? "✓" : state === "running" ? "…" : state === "error" ? "!" : "·";
+      const pct = s && s.total ? Math.min(100, Math.round((s.done / s.total) * 100)) : null;
+      return h("div", { class: `setup-step ${state}`, "data-step": id },
+        h("span", { class: "setup-mark" }, mark), h("span", {}, label, s && s.message ? h("small", { class: "muted block" }, s.message) : null,
+          state === "running" && pct != null ? h("progress", { max: 100, value: pct, style: "width:100%" }) : null,
+          state === "running" && pct != null ? h("small", { class: "muted" }, `${fmtBytes(s.done)} / ${fmtBytes(s.total)} (${pct}%)`) : null));
+    }));
+  }
+
+  function busy(on) {
+    startBtn.hidden = on;
+    stopBtn.hidden = !on;
+    cards.forEach((c) => { c.querySelector("input").disabled = on || !rec.options.find((x) => x.id === c.dataset.model).disk_ok; });
+    enable.disabled = on;
+  }
+
+  async function start() {
+    action.replaceChildren();
+    Object.keys(steps).forEach((k) => delete steps[k]);
+    const r = await api().local_setup_start(chosen, enable.checked);
+    if (r.ok === false) return toast(r.error);
+    busy(true);
+    renderSteps({ step: "ollama", status: "running", message: "확인하는 중…" });
+    progress.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  ADAPT.setup = {
+    event(ev) {
+      if (ev.kind === "setup") return renderSteps(ev);
+      busy(false);
+      if (ev.kind === "setup_done") {
+        renderSteps({ step: "settings", status: "done", message: ev.enabled ? "기본 로컬 모델로 정하고 자동 선택을 켰습니다." : "기본 로컬 모델로 정했습니다." });
+        if (ev.app) applyState(ev.app);
+        adaptiveRefreshModels();
+        const opt = rec.options.find((x) => x.id === ev.model);
+        if (opt) opt.installed = true;
+        const card = cards.find((c) => c.dataset.model === ev.model);
+        if (card && !card.querySelector(".setup-tag.have")) card.querySelector("b").append(h("span", { class: "setup-tag have" }, "받아 둠"));
+        renderAction();
+        action.replaceChildren(h("div", { class: "setup-done" },
+          h("b", {}, "준비됐습니다. "), ev.enabled ? "새 대화부터 가벼운 요청은 이 PC의 모델이, 어려운 요청은 Cloud 모델이 답합니다."
+            : "대화 위의 모델 목록에서 '로컬 · " + ev.model + "'을 고르면 씁니다."),
+          h("div", { class: "row", style: "margin-top:8px" },
+            h("button", { class: "btn", type: "button", onclick: () => adaptiveTestChat(ev.model) }, "시험 대화")));
+        return;
+      }
+      // setup_error
+      const cur = Object.values(steps).find((s) => s.status === "running");
+      if (cur) cur.status = "error";
+      renderSteps();
+      if (ev.error_kind === "cancelled") {
+        action.replaceChildren(h("small", { class: "muted block" }, "멈췄습니다. 받던 모델은 다음에 이어 받습니다."));
+        return;
+      }
+      action.replaceChildren(h("div", { class: "setup-error" }, ev.error),
+        ev.command ? h("div", { class: "field" }, h("label", {}, "터미널에서 실행"), h("pre", { class: "adaptive-license" }, ev.command)) : null,
+        h("div", { class: "row", style: "margin-top:8px" },
+          ev.error_kind === "needs_manual" ? h("button", { class: "btn", type: "button", onclick: () => api().local_setup_open_download() }, "Ollama 다운로드 페이지 열기") : null,
+          h("button", { class: "btn primary", type: "button", onclick: () => start() }, "다시 시도")));
+    },
+  };
+
+  const body = h("div", { class: "local-setup" },
+    h("p", { class: "muted" }, "이 PC에서 돌아가는 AI 모델을 받아 두면 가벼운 요청은 크레딧 없이, 인터넷 없이도 답합니다."),
+    h("div", { class: "setup-spec" }, h("b", {}, "이 PC: "), spec),
+    h("small", { class: "muted block" }, `${rec.basis} — ${rec.why}`),
+    h("div", { class: "setup-cards" }, ...cards),
+    h("label", { style: "display:flex;align-items:center;margin:10px 0 4px;cursor:pointer" }, enable,
+      "받은 뒤 자동 선택 켜기 (가벼운 요청은 이 모델이, 어려운 요청은 Cloud가 답함)"),
+    ollamaLine,
+    h("small", { class: "muted block" }, "모델은 모두 Apache-2.0 라이선스이며 Ollama 공개 저장소에서 받습니다. POSCHAT은 모델을 함께 배포하지 않습니다."),
+    h("div", { class: "row", style: "margin-top:12px" }, startBtn, stopBtn),
+    progress, action);
+  modal({ title: "로컬 모델 간편 설정", body, onClose: () => { ADAPT.setup = null; }, buttons: [{ label: "닫기", value: null }] });
+  if (st.task) { busy(true); renderSteps(st.task); }
 }
 
 /* 설정 창에 넣는 칸 */
 function adaptiveSettingsField() {
   const line = h("small", { style: "flex:1;margin:0" }, adaptiveStatusText());
   return h("div", { class: "field" }, h("label", {}, "AI 실행 정책 (자동 모델 선택·로컬 AI)"),
-    h("div", { class: "row" }, line, h("button", { class: "btn", type: "button", onclick: () => showAdaptive() }, "열기")),
-    h("small", {}, "요청에 따라 로컬 AI(Ollama)와 Cloud 모델 중 알맞은 쪽을 고르게 합니다. 기본은 꺼짐입니다."));
+    h("div", { class: "row" }, line,
+      h("button", { class: "btn primary", type: "button", id: "btn-local-setup", onclick: () => showLocalSetup() }, "로컬 모델 간편 설정"),
+      h("button", { class: "btn", type: "button", onclick: () => showAdaptive() }, "자세히")),
+    h("small", {}, "간편 설정: 이 PC 사양에 맞는 모델을 추천받아 버튼 하나로 받아 씁니다. '자세히'에서 정책·Cloud 승격·비용을 바꿉니다."));
 }
 
 window.adaptiveModelOptions = adaptiveModelOptions;
@@ -533,5 +686,6 @@ window.routeEvent = routeEvent;
 window.adaptiveEvent = adaptiveEvent;
 window.adaptiveDone = adaptiveDone;
 window.showAdaptive = showAdaptive;
+window.showLocalSetup = showLocalSetup;
 window.adaptiveSettingsField = adaptiveSettingsField;
 window.adaptiveRefreshModels = adaptiveRefreshModels;

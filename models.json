@@ -1,10 +1,14 @@
 {
   "schema": 1,
-  "updated": "2026-11-07",
+  "updated": "2026-12-20",
   "chat_completions": [
     {
+      "id": "claude-sonnet-5-5",
+      "label": "Claude Sonnet 5.5 — 권장: 성능과 비용의 균형"
+    },
+    {
       "id": "gpt-5.1-gs-2025-11-13",
-      "label": "GPT-5.1 — 권장: 성능과 비용의 균형"
+      "label": "GPT-5.1"
     },
     {
       "id": "gpt-5.2-gs-2025-12-11",
@@ -33,10 +37,6 @@
     {
       "id": "claude-opus-5-5",
       "label": "Claude Opus 5.5"
-    },
-    {
-      "id": "claude-sonnet-5-5",
-      "label": "Claude Sonnet 5.5"
     },
     {
       "id": "gemini-3.8-flash",

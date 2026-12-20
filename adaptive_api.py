@@ -6,6 +6,7 @@
 - 로컬 실행기 연결·모델 목록·받기·지우기는 사용자가 이 창에서 누를 때만 한다. 받기 전에는 크기·출처·라이선스를 먼저 보인다.
 - 웹페이지·PDF·MCP 결과는 이 API를 부를 수 없다(웹페이지 뷰에는 js_api가 없다). 그래서 외부 콘텐츠가 정책을 바꾸지 못한다.
 """
+import sys
 import threading
 import time
 
@@ -14,6 +15,7 @@ import adaptive_engine
 import adaptive_router
 import api
 import local_ai
+import local_setup
 import storage
 import telemetry
 from api import ApiError, ApiSettings
@@ -289,6 +291,110 @@ class AdaptiveApi:
         self._local_runtime().forget()
         return {"ok": True}
 
+    # ---- 로컬 모델 간편 설정(2.6, local_setup.py) ----
+
+    def local_setup_state(self):
+        """간편 설정 창: 이 PC 사양, 추천 모델, Ollama 상태, 받아 둔 모델, 진행 중인 설치."""
+        if not local_ai.SUPPORTED:
+            return {"ok": True, "supported": False}
+        rt = self._local_runtime()
+        rt.forget()
+        s = self._adaptive()
+        res = rt.resources()
+        disk = local_ai.disk_free()
+        rec = local_setup.recommend(res, disk, int(s["local"].get("num_ctx") or 8192))
+        health = rt.health()
+        installed = [m["id"] for m in rt.models()] if health.get("ok") else []
+        for o in rec["options"]:
+            o["installed"] = o["id"] in installed
+        return {"ok": True, "supported": True, "resources": res, "disk_free": disk, "recommendation": rec,
+                "ollama": {"running": bool(health.get("ok")), "installed": bool(local_setup.ollama_paths()) or bool(health.get("ok")),
+                           "version": health.get("version") or "", "loopback": local_setup.is_loopback(s["local"].get("endpoint"))},
+                "platform": sys.platform, "installed": installed,
+                "adaptive": {"enabled": s["enabled"], "policy": s["policy"], "default_model": s["local"].get("default_model") or ""},
+                "task": getattr(self, "_local_setup_task", None)}
+
+    def local_setup_start(self, model, enable=True):
+        """버튼 하나: Ollama 확인·설치 → 모델 받기 → 기본 로컬 모델 지정(+ 자동 선택 켜기). 진행은 adaptive/setup 이벤트."""
+        model = str(model or "").strip()
+        if not local_ai.SUPPORTED:
+            return {"ok": False, "error": "이 기기에서는 로컬 AI를 쓸 수 없습니다."}
+        if not local_ai.valid_model_name(model):
+            return {"ok": False, "error": "모델 이름이 올바르지 않습니다."}
+        with self._lock:
+            if getattr(self, "_local_setup_task", None) or getattr(self, "_ai_download", None):
+                return {"ok": False, "error": "이미 모델을 받고 있습니다."}
+            self._local_setup_task = {"model": model, "step": "ollama", "status": "running", "message": "확인하는 중…"}
+            self._ai_pull_cancel = threading.Event()
+        threading.Thread(target=self._local_setup_work, args=(model, bool(enable)), daemon=True).start()
+        return {"ok": True}
+
+    def local_setup_cancel(self):
+        ev = getattr(self, "_ai_pull_cancel", None)
+        if ev:
+            ev.set()
+        return {"ok": True}
+
+    def local_setup_open_download(self):
+        self._open_url(local_setup.OLLAMA_PAGE)
+        return {"ok": True}
+
+    def _local_setup_work(self, model, enable):
+        cancel = self._ai_pull_cancel
+        rt = self._local_runtime()
+        last = [0.0]
+
+        def step(name, status, info=None, force=False):
+            task = {"model": model, "step": name, "status": status, **(info or {})}
+            self._local_setup_task = task
+            if force or status != "running" or time.monotonic() - last[0] > 0.3:
+                last[0] = time.monotonic()
+                self._push({"type": "adaptive", "kind": "setup", **task})
+
+        try:
+            local_setup.ensure_ollama(lambda: rt.provider().health_check(), self._adaptive()["local"].get("endpoint"),
+                                      step, cancelled=cancel.is_set)
+            rt.forget()
+            if model in [m["id"] for m in rt.models()]:
+                step("model", "done", {"message": f"{model}은(는) 이미 받아 두었습니다."})
+            else:
+                info = local_setup.find(model)
+                size = info["size"] if info else 0
+                try:
+                    size = local_ai.pull_preview(model).get("size") or size
+                except local_ai.LocalAIError:
+                    pass
+                free = local_ai.disk_free()
+                if free is not None and size and free < size + 2 * local_setup.GB:
+                    raise local_setup.SetupError(f"디스크 공간이 모자랍니다(필요 약 {size / local_setup.GB + 2:.1f}GB, "
+                                                 f"남은 공간 {free / local_setup.GB:.1f}GB).", "disk")
+                step("model", "running", {"message": f"{model} 받는 중…", "done": 0, "total": size}, force=True)
+                rt.provider().pull(model, lambda done, total, status: step(
+                    "model", "running", {"message": f"{model} 받는 중…", "done": done, "total": total or size}), cancel.is_set)
+                step("model", "done", {"message": f"{model}을(를) 받았습니다."})
+            rt.forget()
+            with self._lock:
+                s = self._adaptive()
+                s["local"] = {**s["local"], "default_model": model}
+                if enable:
+                    s["enabled"] = True
+                self._config["adaptive"] = s
+                storage.save_config(self._config)
+            step("settings", "done", {"message": "기본 로컬 모델로 정했습니다." + (" 자동 선택을 켰습니다." if enable else "")})
+            self._push({"type": "adaptive", "kind": "setup_done", "model": model, "enabled": enable, "app": self.get_state()})
+        except local_setup.SetupError as e:
+            self._push({"type": "adaptive", "kind": "setup_error", "model": model, "error": str(e), "error_kind": e.kind,
+                        **{k: v for k, v in e.extra.items() if k in ("url", "command")}})
+        except local_ai.LocalAIError as e:
+            kind = "cancelled" if e.kind == "cancelled" else "model"
+            self._push({"type": "adaptive", "kind": "setup_error", "model": model, "error": str(e), "error_kind": kind})
+        except Exception as e:
+            self._push({"type": "adaptive", "kind": "setup_error", "model": model, "error": f"{type(e).__name__}: {e}",
+                        "error_kind": "install"})
+        finally:
+            self._local_setup_task = None
+            rt.forget()
+
     def adaptive_stats(self, days=30):
         days = max(1, min(90, int(days or 30)))
         return {"ok": True, "summary": adaptive_engine.summary(days, config=self._config),
@@ -344,6 +450,30 @@ class AdaptiveApi:
     def _thread_routed(self, model):
         """대화의 모델이 자동·로컬이고 자동 선택이 켜져 있는지."""
         return adaptive_engine.active(self._config) and (model == "auto" or bool(adaptive_engine.local_model_of(model)))
+
+    def _desktop_local(self, thread_model):
+        """2.6 컴퓨터 조작을 로컬 모델이 맡는지: (로컬 모델 이름 또는 "", 못 쓰는 이유 또는 "").
+
+        대화 모델이 local:<모델>이거나, Local Only 정책의 '자동'이면 로컬 모델이 화면을 보고 조작한다.
+        '자동'(Local Only 아님)은 조작이 파일·외부 작업으로 취급돼 Cloud 프런티어 모델로 가므로 ""를 돌려준다.
+        로컬 모델은 이미지를 읽을 수 있어야(vision) 한다."""
+        if not self._thread_routed(thread_model):
+            return "", ""
+        model = adaptive_engine.local_model_of(thread_model)
+        if not model and adaptive_engine.local_only(self._config):
+            model = adaptive_engine.settings(self._config)["local"].get("default_model") or ""
+            if not model:
+                return "", "Local Only 정책에서 컴퓨터 조작을 하려면 기본 로컬 모델을 정하세요(설정 → AI 실행 정책 → 로컬 모델 간편 설정)."
+        if not model:
+            return "", ""
+        try:
+            caps = self._local_runtime().capabilities(model)
+        except Exception as e:
+            return "", f"로컬 모델 '{model}'을(를) 확인하지 못했습니다: {e}"
+        if not caps.get("vision"):
+            return "", (f"로컬 모델 '{model}'은(는) 화면 이미지를 읽지 못해 컴퓨터 조작을 할 수 없습니다. "
+                        "Qwen3.5·Gemma 4처럼 이미지를 읽는 모델을 고르세요.")
+        return model, ""
 
     def _routed_model_ok(self, model):
         model = str(model or "")
