@@ -138,6 +138,11 @@ def interpreter():
         if not os.path.isfile(configured):
             raise ToolFailure(f"설정한 Python을 찾지 못했습니다: {configured}")
         return configured
+    import py_packages
+
+    managed = py_packages.managed_python()   # 2.9: 시스템 Python이 설치를 막아 만든 POSCHAT 전용 환경
+    if managed:
+        return managed
     if not getattr(sys, "frozen", False):
         return sys.executable
     for name in ("python3", "python", "py"):
@@ -194,15 +199,30 @@ def python_run(code, timeout=None):
         result = _run(cmd, timeout + 30, root, stdin_text=code)
         target = f"docker:{plan['image']}"
     else:
+        import py_packages
+
         exe = interpreter()
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
             f.write(code)
             script = f.name
+        notes = []
         try:
-            result = _run([exe, "-I", script], timeout, root, limits=_limits(timeout, plan["memory_mb"]))
+            for _ in range(py_packages.MAX_ROUNDS + 1):
+                result = _run([exe, "-I", script], timeout, root, limits=_limits(timeout, plan["memory_mb"]))
+                if result["code"] in (0, None) or not py_packages.missing_modules(result["stderr"]):
+                    break
+                # 2.9: 빠진 패키지를 설치하고 다시 실행한다
+                fixed, note = py_packages.fix(exe, result["stderr"], root)
+                if note:
+                    notes.append(note)
+                if not fixed:
+                    break
+                exe = fixed
         finally:
             os.unlink(script)
         target = exe
+        if notes:
+            result = {**result, "stdout": "\n".join(notes) + "\n\n" + result["stdout"]}
     _log("python", target, code, result)
     return _format(result, "Python")
 
@@ -218,12 +238,32 @@ def run_notebook(path, timeout=None):
     plan = _python_plan()
     timeout = _limit(timeout, plan["timeout"], plan["timeout"])
     out = p.with_name(p.stem + ".executed.ipynb")
-    cmd = [interpreter(), "-I", "-m", "nbconvert", "--to", "notebook", "--execute", f"--ExecutePreprocessor.timeout={timeout}",
-           "--output", out.name, str(p)]
-    result = _run(cmd, timeout + 60, str(p.parent), limits=_limits(timeout + 60, plan["memory_mb"]))
-    _log("notebook", str(p), " ".join(cmd), result)
+    import py_packages
+
+    exe, notes = interpreter(), []
+    for _ in range(py_packages.MAX_ROUNDS + 1):
+        cmd = [exe, "-I", "-m", "nbconvert", "--to", "notebook", "--execute", f"--ExecutePreprocessor.timeout={timeout}",
+               "--output", out.name, str(p)]
+        result = _run(cmd, timeout + 60, str(p.parent), limits=_limits(timeout + 60, plan["memory_mb"]))
+        _log("notebook", str(p), " ".join(cmd), result)
+        text = result["stderr"] + result["stdout"]
+        if "No module named nbconvert" in text or "No module named 'nbconvert'" in text or "No such kernel" in text \
+                or "ipykernel" in text and result["code"] != 0:
+            text = "ModuleNotFoundError: No module named 'nbconvert'\nModuleNotFoundError: No module named 'ipykernel'"
+        if result["code"] == 0 and out.is_file():   # 셀 안에서 빠진 모듈
+            text = "\n".join(f"{o.get('ename')}: {o.get('evalue')}" for c in json.loads(out.read_text(encoding="utf-8")).get("cells") or []
+                             for o in c.get("outputs") or [] if o.get("output_type") == "error")
+        if not py_packages.missing_modules(text):
+            break
+        fixed, note = py_packages.fix(exe, text, str(p.parent))   # 2.9: 빠진 패키지를 설치하고 다시 실행
+        if note:
+            notes.append(note)
+        if not fixed:
+            break
+        exe = fixed
+    head = ("\n".join(notes) + "\n") if notes else ""
     if result["code"] != 0 or not out.is_file():
-        return _format(result, "노트북 실행 실패(nbconvert·ipykernel이 설치돼 있는지 확인)")
+        return head + _format(result, "노트북 실행 실패(nbconvert·ipykernel이 설치돼 있는지 확인)")
     nb = json.loads(out.read_text(encoding="utf-8"))
     errors, last = [], ""
     for i, cell in enumerate(nb.get("cells") or [], 1):
@@ -234,7 +274,7 @@ def run_notebook(path, timeout=None):
                 last = "".join(o.get("text") or "")
             elif o.get("output_type") in ("execute_result", "display_data"):
                 last = "".join((o.get("data") or {}).get("text/plain") or "")
-    return (f"노트북을 실행했습니다: {out.relative_to(root).as_posix()} ({result['seconds']}초)\n"
+    return head + (f"노트북을 실행했습니다: {out.relative_to(root).as_posix()} ({result['seconds']}초)\n"
             + ("오류:\n" + "\n".join(errors) if errors else "오류 없음") + (f"\n마지막 출력:\n{last[-3000:]}" if last else ""))
 
 

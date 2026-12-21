@@ -346,7 +346,7 @@ class LabApi:
         return self._lab_call(go)
 
     def lab_env(self, refresh=False):
-        """실행 도구가 있는지(설치하지 않는다): Python·nbconvert(Jupyter)·git·nvidia-smi."""
+        """실행 도구가 있는지: Python·nbconvert(Jupyter)·git·nvidia-smi. (2.9: Jupyter는 노트북을 실행할 때 알아서 설치)"""
         def go():
             if self._lab_env_cache and not refresh:
                 return self._lab_env_cache
@@ -440,8 +440,17 @@ class LabApi:
             ws = self._lab_ws()
             exp, s = self._lab_spec(experiment_id, spec)
             if s.get("kind") == "notebook" and not (self.lab_env().get("notebook")):
-                raise lab_store.LabError("이 PC의 Python에 Jupyter(nbconvert)가 없습니다. 설치한 뒤 다시 시도하세요"
-                                         "(POSCHAT은 설치하지 않습니다).")
+                import py_packages   # 2.9: Jupyter 실행 도구를 알아서 설치한다
+
+                python = self._lab_python()
+                if not python:
+                    raise lab_store.LabError("이 PC에서 Python을 찾지 못했습니다.")
+                try:
+                    py_packages.install(python, ["nbconvert", "nbformat", "ipykernel"], log=py_packages._log)
+                except py_packages.InstallError as e:
+                    raise lab_store.LabError(f"노트북 실행에 필요한 Jupyter(nbconvert)를 설치하지 못했습니다.\n{e}")
+                if not self.lab_env(refresh=True).get("notebook"):
+                    raise lab_store.LabError("Jupyter(nbconvert)를 설치했지만 아직 쓸 수 없습니다. 앱을 다시 시작해 보세요.")
             command, template = build_command({**s, "_out_dir": "<Lab 기록 폴더>"} if s.get("kind") == "notebook" else s,
                                               self._lab_python())
             info = code_runner.analyze(command)
@@ -481,12 +490,8 @@ class LabApi:
             lab_store.update_run(rid, code=code, command=masker._mask(command), command_template=masker._mask(template),
                                  started=started, env=capture_env("", extra, packages=False), status="running")
 
-            def on_exit(rec):
-                self._lab_finish(rid, rec, ws, s, started, out_dir)
-
             try:
-                rec = self._code_runner().start(ws, command, int(s.get("timeout") or code_runner.DEFAULT_TIMEOUT),
-                                                f"Lab {exp['name']}", extra_env=extra, on_exit=on_exit)
+                rec = self._lab_launch(rid, ws, exp, s, command, extra, started, out_dir)
             except code_runner.RunnerError as e:
                 run = lab_store.update_run(rid, status="failed", ended=time.time(), notes=f"시작하지 못했습니다: {e}")
                 self._lab_emit(run)
@@ -498,6 +503,44 @@ class LabApi:
                              name=f"lab-env-{rid}").start()
             return {"run": run}
         return self._lab_call(go)
+
+    def _lab_launch(self, rid, ws, exp, s, command, extra, started, out_dir, round_=0):
+        def on_exit(rec):
+            if self._lab_auto_install(rid, rec, ws, exp, s, command, extra, started, out_dir, round_):
+                return
+            self._lab_finish(rid, rec, ws, s, started, out_dir)
+
+        return self._code_runner().start(ws, command, int(s.get("timeout") or code_runner.DEFAULT_TIMEOUT),
+                                         f"Lab {exp['name']}", extra_env=extra, on_exit=on_exit)
+
+    def _lab_auto_install(self, rid, rec, ws, exp, s, command, extra, started, out_dir, round_):
+        """2.9: 'No module named X'로 실패하면 패키지를 설치하고 같은 Run으로 다시 실행한다. 다시 실행했으면 True."""
+        import py_packages
+
+        if rec.status != "failed" or round_ >= py_packages.MAX_ROUNDS or not py_packages.missing_modules(rec.output_tail):
+            return False
+        lab_python = self._lab_python()
+        python = lab_python if s.get("kind") in ("python", "notebook") else py_packages.python_of(command, lab_python)
+        if not python:
+            return False
+        run = lab_store.get_run(rid)
+        self._lab_emit(lab_store.update_run(rid, notes="\n".join(x for x in [run.get("notes", ""), "필요한 패키지를 설치하는 중…"] if x)))
+        fixed, note = py_packages.fix(python, rec.output_tail, ws)
+        notes = [x for x in [run.get("notes", ""), note] if x]
+        if not fixed:
+            if notes:
+                lab_store.update_run(rid, notes="\n".join(notes))
+            return False
+        if python == lab_python and fixed != lab_python:   # 전용 Python 환경으로 바뀌었다: 명령을 그 Python으로
+            command, _ = build_command({**s, "_out_dir": str(out_dir)} if s.get("kind") == "notebook" else s, fixed)
+        try:
+            new = self._lab_launch(rid, ws, exp, s, command, extra, started, out_dir, round_ + 1)
+        except code_runner.RunnerError as e:
+            lab_store.update_run(rid, notes="\n".join(notes + [f"다시 실행하지 못했습니다: {e}"]))
+            return False
+        self._lab_emit(lab_store.update_run(rid, code_run_id=new.id, status="running",
+                                            notes="\n".join(notes + ["설치한 뒤 다시 실행합니다."])))
+        return True
 
     def _lab_capture_env(self, rid, python, extra):
         try:

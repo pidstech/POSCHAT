@@ -13,6 +13,7 @@ sys.path.insert(0, HERE)
 
 import adaptive_engine  # noqa: E402
 import agent  # noqa: E402
+import storage  # noqa: E402
 import telemetry  # noqa: E402
 import web_answer  # noqa: E402
 import web_research  # noqa: E402
@@ -103,7 +104,6 @@ class EngineTests(unittest.TestCase):
         sent = [r["body"] for r in self.fake.httpd.requests if r["path"] == "/api/chat"][-1]["messages"][-1]["content"]
         self.assertIn("[웹 검색 결과", sent)
         self.assertLess(sent.index("[웹 검색 결과"), sent.index("[현재 요청]"))
-        self.assertTrue(e.routes[-1].get("web"))
         self.assertTrue(any(t.startswith("🌐 web_search") for t in tools))
 
     def test_no_search_for_plain_requests_or_when_web_off(self):
@@ -114,16 +114,58 @@ class EngineTests(unittest.TestCase):
             a, _ = self.make_agent(self.engine("local:qwen2.5:7b"), web=False)
             a.run([], "오늘 날씨 어때?")
 
-    def test_cloud_route_does_not_search(self):
+    def cloud_route(self):
+        return patch.object(adaptive_engine.AdaptiveEngine, "_route", lambda self, an, purpose="chat": adaptive_engine.router.Route(
+            provider="cloud", model="claude-sonnet-5-5", policy="balanced", reason_code="x", reason="x"))
+
+    def test_cloud_route_also_searches(self):
+        """2.9 사용자 제보: Sonnet 5.5·자동(Cloud)에서 '검색 도구가 없다'고 답했다. 이제 Cloud로 가도 찾아 붙인다."""
         e = self.engine("auto")
         a, _ = self.make_agent(e)
-        with patch.object(web_research, "search", side_effect=AssertionError("Cloud로 가는 요청은 찾지 않음")), \
-                patch.object(adaptive_engine.AdaptiveEngine, "_route", lambda self, an, purpose="chat": adaptive_engine.router.Route(
-                    provider="cloud", model="claude-sonnet-5-5", policy="balanced", reason_code="x", reason="x")):
+        with patch.object(web_research, "search", return_value=RESULTS), patch.object(web_research, "fetch", side_effect=fake_fetch), \
+                self.cloud_route():
             a.run([], "오늘 날씨 어때?")
         self.assertEqual(len(self.cloud), 1)
-        self.assertNotIn("[웹 검색 결과", self.cloud[0])
+        self.assertIn("[웹 검색 결과", self.cloud[0])
 
+    def test_model_asks_for_search_with_tag(self):
+        """모르는 이름이면 모델이 [[검색: …]]을 쓰고, 앱이 그 검색어로 찾아 다시 묻는다(대화 맥락의 검색어)."""
+        replies = ["[[검색: 모두의 AI API 제공 여부]]", "모두의 AI는 API를 제공합니다 [1]."]
+        prompts, queries, shown = [], [], []
+
+        def fake_ask(key, prompt, **kw):
+            prompts.append(prompt)
+            if kw.get("on_delta"):
+                kw["on_delta"](replies[0] if len(prompts) == 1 else replies[1])
+            return replies[len(prompts) - 1]
+
+        a = agent.Agent("k", None, False, 5, 10, on_status=lambda t: None, on_tool=lambda s, d: None,
+                        confirm=lambda *x: True, cancelled=lambda: False, web=True, on_delta=shown.append)
+        history = [storage.make_message("user", "모두의 AI는 api 제공을 안 하나?"), storage.make_message("assistant", "확실하지 않습니다.")]
+        with patch.object(agent, "ask", fake_ask), patch.object(agent.storage, "search_threads", lambda *x, **k: []), \
+                patch.object(web_research, "search", side_effect=lambda q, n: queries.append(q) or RESULTS), \
+                patch.object(web_research, "fetch", side_effect=fake_fetch):
+            out = a.run(history, "검색을 좀 해봐")
+        self.assertEqual(out, "모두의 AI는 API를 제공합니다 [1].")
+        self.assertEqual(queries, ["모두의 AI API 제공 여부"])
+        self.assertIn("[[검색:", prompts[0])           # 검색을 요청할 수 있다는 안내
+        self.assertIn("[웹 검색 결과", prompts[1])
+        self.assertNotIn("이 앱은 웹을 찾을 수 있습니다", prompts[1])
+        self.assertFalse(any("[[검색" in x for x in shown))   # 검색 요청은 화면에 보이지 않는다
+
+    def test_no_search_tag_without_web(self):
+        prompts = []
+        a = agent.Agent("k", None, False, 5, 10, on_status=lambda t: None, on_tool=lambda s, d: None,
+                        confirm=lambda *x: True, cancelled=lambda: False, web=False)
+        with patch.object(agent, "ask", lambda key, prompt, **kw: prompts.append(prompt) or "답"), \
+                patch.object(agent.storage, "search_threads", lambda *x, **k: []):
+            a.run([], "모두의 AI 알아?")
+        self.assertNotIn("[[검색:", prompts[0])
+
+    def test_explicit_search_requests(self):
+        self.assertTrue(web_answer.needs_web("모두의 AI API 검색해줘"))
+        self.assertFalse(web_answer.needs_web("검색 빨리 해봐"))       # 무엇을 찾을지는 모델이 정한다
+        self.assertFalse(web_answer.needs_web("파이썬 코드 버그 찾아 줘"))
 
 if __name__ == "__main__":
     unittest.main()

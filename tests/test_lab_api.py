@@ -328,14 +328,24 @@ class ApiTests(unittest.TestCase):
         self.ok(self.bridge.lab_state())  # 같은 프로세스에서는 다시 바꾸지 않는다(지금 도는 Run)
         self.assertEqual(lab_store.get_run(fresh["id"])["status"], "running")
 
-    def test_notebook_needs_jupyter_and_is_not_installed(self):
+    def test_notebook_installs_jupyter_when_missing(self):
+        """2.9: 노트북 실행에 Jupyter가 없으면 알아서 설치한다(실패하면 까닭을 보인다)."""
+        import py_packages
+
         exp = self.experiment(kind="notebook", script="a.ipynb", metric_spec=[])
-        with patch.object(lab_api, "_run_quiet", return_value=None):
+        calls = []
+        with patch.object(lab_api, "_run_quiet", return_value=None), \
+                patch.object(py_packages, "install", side_effect=lambda py, pkgs, log=None: calls.append(pkgs) or py):
             self.bridge._lab_env_cache = None
             r = self.bridge.lab_run_check(exp["id"], {})
-        self.assertFalse(r["ok"])
-        self.assertIn("설치하지 않습니다", r["error"])
-
+        self.assertEqual(calls, [["nbconvert", "nbformat", "ipykernel"]])
+        self.assertFalse(r["ok"])   # 가짜 설치라 여전히 없음
+        with patch.object(lab_api, "_run_quiet", return_value=None), \
+                patch.object(py_packages, "install", side_effect=py_packages.InstallError("네트워크 없음")):
+            self.bridge._lab_env_cache = None
+            r = self.bridge.lab_run_check(exp["id"], {})
+        self.assertIn("설치하지 못했습니다", r["error"])
+        self.assertIn("네트워크 없음", r["error"])
 
 if __name__ == "__main__":
     unittest.main()

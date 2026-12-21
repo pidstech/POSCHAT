@@ -31,6 +31,7 @@ import connectors
 import documents
 import mcp_client
 import remote_fs
+import sandbox as sandbox_mod
 import storage
 from agent import ACTION_DOCS, AUTO_RUN_FILES, MAX_READ_CHARS, Agent, ToolError, _truncate
 from code_workspace import atomic_write
@@ -64,6 +65,7 @@ CODE_TOOLS_DOC = """{"action": "read", "path": "파일", "offset": 1, "limit": 2
 {"action": "run", "command": "명령", "background": true}  서버·감시처럼 끝나지 않는 명령을 백그라운드로(기다리지 않음)
 {"action": "job_output", "job": 1, "wait": 5}  백그라운드 명령의 상태·최근 출력(wait초까지 기다림)
 {"action": "job_stop", "job": 1}  백그라운드 명령 멈춤
+{"action": "task", "prompts": ["조사할 것 1", "조사할 것 2"]}  하위 에이전트에게 조사를 맡김(읽기 전용, 서로 다른 것은 최대 3개를 동시에). 각자 새 문맥에서 파일을 찾아 읽고 요약만 돌려줌. 넓은 코드베이스 조사에 쓰고, 파일 하나 읽기처럼 작은 일에는 쓰지 마세요
 어느 단계에나 "note": "사용자에게 보일 한 줄 설명"을 붙일 수 있습니다(무엇을 왜 하는지)."""
 MODE_LABELS = {"plan": "계획 모드", "ask": "매번 묻기", "auto_edit": "수정 자동", "full_auto": "전체 자동"}
 MODE_RULES = {
@@ -202,8 +204,12 @@ class CodeAgent(Agent):
     step_purpose = "code_agent_step"  # 1.17 라우팅: 코드 수정·명령으로 이어지는 단계(중요·위험)
 
     def __init__(self, *args, runner=None, on_plan=None, on_run=None, mode="auto_edit", allowed=None, steer=None,
-                 project_note="", **kwargs):
+                 project_note="", sandbox="off", depth=0, make_engine=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self._init = (args, dict(kwargs, runner=runner, mode=mode, project_note=project_note, sandbox=sandbox))  # 하위 에이전트용
+        self.sandbox_mode = sandbox if sandbox in ("auto", "strict") else "off"   # 2.9
+        self.depth = depth        # 2.9: 하위 에이전트면 1(다시 나누지 않는다)
+        self.make_engine = make_engine   # 2.9: () -> 새 엔진. 있으면 하위 에이전트를 동시에 돌린다(엔진은 호출 상태를 가져 나눠 쓰지 않는다)
         self.runner = runner      # code_runner.RunManager
         self.on_plan = on_plan    # (steps, done) -> None
         self.on_run = on_run      # (code_run_id, command) -> None: 지금 도는 명령(멈춤·출력 표시용)
@@ -417,6 +423,12 @@ class CodeAgent(Agent):
         # 2.0: 명령이 무엇을 실행할지 정하는 파일(package.json 등)을 이번에 고쳤다면 기억한 규칙으로 묻지 않고 실행하지 않는다
         auto = (self.mode == "full_auto" and code_project.auto_run_ok(command)) or \
             (not self.command_files and self.allowed(command))
+        boxed = self._sandbox_on()
+        # 2.9: '수정 자동' 모드에서 위험·네트워크가 없는 명령은 샌드박스(네트워크 차단) 안에서 묻지 않고 실행한다
+        sandbox_auto = not auto and boxed and self.mode in ("auto_edit", "full_auto") and not self.command_files \
+            and not info.get("dangers") and not info.get("network")
+        auto = auto or sandbox_auto
+        sbx = {"network": not sandbox_auto and self.sandbox_mode != "strict"} if boxed else None
         if not auto:
             detail = f"{self.workspace}>\n{command}"
             if self.command_files:
@@ -428,6 +440,9 @@ class CodeAgent(Agent):
                 detail += "\n이 명령은 인터넷(네트워크)을 쓸 수 있습니다."
             if background:
                 detail += "\n(백그라운드로 실행하고 에이전트는 기다리지 않습니다. 작업이 끝나면 멈춥니다.)"
+            if boxed:
+                detail += "\n샌드박스 안에서 실행합니다(쓰기는 작업 폴더·임시·캐시 폴더만" + \
+                    (", 네트워크 차단" if not sbx["network"] else "") + ")."
             prefix = code_project.command_prefix(command) if not info.get("dangers") and not info.get("network") else ""
             ok = self.confirm("run", "명령 실행", detail, remember=prefix) if prefix else self.confirm("run", "명령 실행", detail)
             if not ok:
@@ -444,18 +459,115 @@ class CodeAgent(Agent):
             t = 600
         if background:
             try:
-                rec = self.runner.start(str(self.workspace), command, timeout=code_runner.MAX_TIMEOUT, purpose="Code 에이전트(백그라운드)")
+                rec = self.runner.start(str(self.workspace), command, timeout=code_runner.MAX_TIMEOUT, purpose="Code 에이전트(백그라운드)",
+                                        sandbox=sbx)
             except code_runner.RunnerError as e:
                 raise ToolError(str(e))
             self.jobs.append(rec)
             n = len(self.jobs)
-            self.on_tool(f"▶ run {command} (백그라운드 {n}번" + (", 자동 허용" if auto else "") + ")", "")
+            self.on_tool(f"▶ run {command} (백그라운드 {n}번" + (", 샌드박스" if rec.sandboxed else "")
+                         + (", 자동 허용" if auto else "") + ")", "")
             time.sleep(1.0)  # 바로 실패하는 명령(오타 등)을 잡는다
             return (f"백그라운드로 시작했습니다: 작업 {n}번. 출력은 job_output(job={n}), 멈추려면 job_stop(job={n}).\n"
                     + self._job_text(rec))
+        rec = self._run_foreground(command, t, sbx)
+        if rec.sandboxed and rec.status == "failed" and sandbox_mod.looks_blocked(rec.output_tail) and not self.cancelled():
+            # 2.9: 샌드박스가 막은 듯하면 샌드박스 밖에서 다시 실행할지 묻는다
+            self.on_tool(f"▶ run {command} (샌드박스에서 실패, 종료 코드 {rec.code})", _truncate(rec.output_tail.strip(), 2000))
+            if self.confirm("run", "샌드박스 밖에서 다시 실행",
+                            f"{self.workspace}>\n{command}\n\n샌드박스(쓰기 제한·네트워크 차단)가 막은 것 같습니다. "
+                            "이 PC의 사용자 권한으로 다시 실행할까요?"):
+                rec = self._run_foreground(command, t, None)
+        installed = self._auto_install(command, rec, t, sbx)
+        if installed is not None:
+            note, rec = installed
+            self.on_tool("📦 " + note.splitlines()[0], note)
+        self.commands.append({"command": command, "code": rec.code})
+        out = rec.output_tail.strip()
+        if installed is not None:
+            out = installed[0] + "\n\n" + out
+        label = {"timeout": "시간 초과", "stopped": "멈춤"}.get(rec.status, f"종료 코드 {rec.code}")
+        self.on_tool(f"▶ run {command} ({label}, {rec.seconds}초" + (", 샌드박스" if rec.sandboxed else "")
+                     + (", 자동 허용" if auto else "") + ")", _truncate(out, 4000))
+        return f"{label}\n{_truncate(out, 6000) or '(출력 없음)'}"
+
+    # ---- 하위 에이전트 (2.9) ----
+
+    SUB_MAX = 3
+    SUB_STEPS = 20
+    SUB_ANSWER = 6000
+
+    def _sub_agent(self, tag, engine):
+        import inspect
+
+        args, kw = self._init
+        bound = inspect.signature(Agent.__init__).bind_partial(self, *args, **{k: v for k, v in kw.items()
+                                                                                if k in inspect.signature(Agent.__init__).parameters})
+        params = dict(bound.arguments)
+        params.pop("self", None)
+        parent_tool = self.on_tool
+
+        def on_tool(summary, detail):
+            parent_tool(f"  {tag} {summary}", detail)
+
+        params.update(max_steps=min(int(params.get("max_steps") or self.SUB_STEPS), self.SUB_STEPS), on_tool=on_tool,
+                      on_status=lambda text: None, on_delta=None, mcp=None, engine=engine, thread_id=None,
+                      share_threads=False, on_ai_memory_state=None, browser=None, review=None)
+        sub = CodeAgent(runner=self.runner, mode="plan", project_note=self.project_note, sandbox=self.sandbox_mode, depth=1,
+                        **params)
+        return sub
+
+    def _tool_task(self, prompts=None, prompt=None, description="", **_):
+        if self.depth:
+            raise ToolError("하위 에이전트는 다시 하위 에이전트를 부르지 않습니다. 직접 조사하세요.")
+        if isinstance(prompts, str):
+            prompts = [prompts]
+        items = [str(x).strip()[:8000] for x in (prompts or []) + ([prompt] if prompt else []) if str(x or "").strip()]
+        if not items:
+            raise ToolError("prompts가 비었습니다. 맡길 조사를 글로 쓰세요.")
+        items = items[:self.SUB_MAX]
+        results = [None] * len(items)
+        parallel = len(items) > 1 and self.make_engine is not None
+
+        def one(i, text):
+            tag = f"↳{i + 1}" if len(items) > 1 else "↳"
+            try:
+                engine = self.make_engine() if parallel else self.engine
+                sub = self._sub_agent(tag, engine)
+                answer = sub.run([], "[하위 에이전트 작업] 다음을 조사해 결과만 간결하게 보고하세요(파일 경로·줄 번호 포함). "
+                                     "파일은 고치지 마세요.\n\n" + text)
+                results[i] = str(answer or "(결과 없음)")
+            except Exception as e:   # 하나가 실패해도 나머지는 쓴다
+                results[i] = f"(하위 에이전트 실패: {type(e).__name__}: {e})"
+            parent_tool(f"  {tag} 끝", _truncate(results[i], 1500))
+
+        parent_tool = self.on_tool
+        self.on_tool(f"🧭 task 하위 에이전트 {len(items)}개" + (" (동시에)" if parallel else ""),
+                     "\n".join(f"{i + 1}. {t[:200]}" for i, t in enumerate(items)))
+        if parallel:
+            threads = [threading.Thread(target=one, args=(i, t), daemon=True, name=f"sub-agent-{i}") for i, t in enumerate(items)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                while th.is_alive():
+                    th.join(0.2)
+        else:
+            for i, t in enumerate(items):
+                if self.cancelled():
+                    results[i] = "(작업을 중지했습니다.)"
+                    continue
+                one(i, t)
+        return "\n\n".join(f"[하위 에이전트 {i + 1} 결과]\n{_truncate(r, self.SUB_ANSWER)}" for i, r in enumerate(results))
+
+    def _sandbox_on(self):
+        if self.sandbox_mode == "off" or remote_fs.is_remote(self.workspace):
+            return False
+        return sandbox_mod.available({"code": {"sandbox": self.sandbox_mode}})
+
+    def _run_foreground(self, command, t, sbx=None):
         self.on_status(f"명령 실행 중: {command[:60]}")
         try:
-            rec = self.runner.start(str(self.workspace), command, timeout=t, purpose="Code 에이전트")
+            rec = self.runner.start(str(self.workspace), command, timeout=t, purpose="Code 에이전트", sandbox=sbx)
         except code_runner.RunnerError as e:
             raise ToolError(str(e))
         if self.on_run:
@@ -468,11 +580,35 @@ class CodeAgent(Agent):
             time.sleep(0.1)
         if self.on_run:
             self.on_run(None, "")
-        self.commands.append({"command": command, "code": rec.code})
-        out = rec.output_tail.strip()
-        label = {"timeout": "시간 초과", "stopped": "멈춤"}.get(rec.status, f"종료 코드 {rec.code}")
-        self.on_tool(f"▶ run {command} ({label}, {rec.seconds}초" + (", 자동 허용" if auto else "") + ")", _truncate(out, 4000))
-        return f"{label}\n{_truncate(out, 6000) or '(출력 없음)'}"
+        return rec
+
+    def _auto_install(self, command, rec, t=600, sbx=None):
+        """2.9: 파이썬 명령이 'No module named X'로 실패하면 그 Python에 패키지를 설치하고 다시 실행한다.
+        (안내 글, 마지막 실행 기록) 또는 None(할 일 없음)."""
+        import py_packages
+
+        if remote_fs.is_remote(self.workspace) or rec.status != "failed" or self.cancelled():
+            return None
+        notes = []
+        for _ in range(py_packages.MAX_ROUNDS):
+            if rec.status != "failed" or not py_packages.missing_modules(rec.output_tail):
+                break
+            python = py_packages.python_of(command)
+            if not python:
+                break
+            fixed, note = py_packages.fix(python, rec.output_tail, str(self.workspace), notify=self.on_status)
+            if note:
+                notes.append(note)
+            if not fixed:
+                break
+            if os.path.normcase(fixed) != os.path.normcase(python):
+                notes.append(f"이 Python은 직접 설치를 막아 POSCHAT 전용 환경에 설치했습니다. 그 환경으로 실행하려면: {fixed}")
+                break
+            if self.cancelled():
+                break
+            rec = self._run_foreground(command, t, sbx)
+            notes.append("설치한 뒤 같은 명령을 다시 실행했습니다.")
+        return ("\n".join(notes), rec) if notes else None
 
     def _job(self, job):
         try:
