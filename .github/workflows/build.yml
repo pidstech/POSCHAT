@@ -410,9 +410,14 @@ jobs:
 
   publish:
     needs: [release-tag, license, tests, ui, windows, macos, linux, browser-spike]
-    # skip_macos로 건너뛴 macos 작업(skipped)은 허용하고, 실패·취소된 작업이 하나라도 있으면 릴리스하지 않는다
+    # 모든 작업이 '성공'일 때만 릴리스한다(skip_macos로 건너뛴 macos만 예외).
+    # 2.9.1: macOS 러너를 못 받아 큐에서 취소된 작업을 'cancelled' 검사가 놓쳐 맥 파일 없이 릴리스된 일이 있어, 성공을 직접 확인한다.
     if: >-
-      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      !cancelled() &&
+      needs.release-tag.result == 'success' && needs.license.result == 'success' && needs.tests.result == 'success' &&
+      needs.ui.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' &&
+      needs.browser-spike.result == 'success' &&
+      (needs.macos.result == 'success' || (inputs.skip_macos && needs.macos.result == 'skipped')) &&
       (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release != ''))
     runs-on: ubuntu-latest
     permissions:
