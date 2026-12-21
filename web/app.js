@@ -1501,6 +1501,7 @@ function showSettings() {
         h("b", {}, "사용법 가이드"),
         h("span", {}, "처음 쓰거나 기능이 궁금하면 여기서 시작하세요. 채팅·에이전트·PO노트·브라우저·코드·Lab 사용법을 정리해 두었습니다.")),
       h("span", { class: "guide-card-go", "aria-hidden": "true" }, "열기 →")),
+    accountSettingsField(),
     h("div", { class: "field" }, h("label", {}, "API 방식"), mode),
     postechField,
     responsesBox,
@@ -1857,6 +1858,84 @@ function showSkills() {
 
 function showMcp() {
   return showHub("mcp");  // 1.10: MCP 목록은 '연결·도구' 창의 한 탭이다(web/hub.js)
+}
+
+/* ---------- 2.9.1 POSCHAT 회원(선택): 고급 베타 기능 ---------- */
+// 회원이 아니어도 모든 기본 기능은 그대로. 로그인하면 베타 기능(지금은 추론 강도·빠른 모드)이 열린다.
+// 비밀번호는 서버(HTTPS)로만 보내고 저장하지 않는다. 토큰은 OS 보안 저장소에 둔다.
+const EFFORT_LABELS = [["", "자동 (앱 기본값)"], ["low", "빠르게 — 짧게 생각"], ["medium", "보통"],
+  ["high", "깊게 — 오래 생각"], ["max", "최대 — 가장 깊게(느리고 비쌈)"]];
+
+function accountSettingsField() {
+  const box = h("div", { class: "field account-field" }, h("label", {}, "POSCHAT 회원 (베타 기능)"),
+    h("small", {}, "불러오는 중..."));
+  const render = (st) => {
+    box.replaceChildren(h("label", {}, "POSCHAT 회원 (베타 기능)"));
+    if (!st || !st.signed_in) {
+      const email = h("input", { type: "email", placeholder: "이메일", autocomplete: "username", maxlength: 254 });
+      const pw = h("input", { type: "password", placeholder: "비밀번호 (10자 이상)", autocomplete: "current-password", maxlength: 200 });
+      const go = async (action, btn) => {
+        if (!email.value.trim() || !pw.value) return toast("이메일과 비밀번호를 입력하세요.");
+        btn.disabled = true;
+        try {
+          const r = await api().account_auth(action, email.value.trim(), pw.value);
+          pw.value = "";
+          if (!r.ok) return toast(r.error || "실패했습니다");
+          toast(action === "signup" ? "가입했습니다. 베타 기능이 열렸습니다" : "로그인했습니다");
+          render(r);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      box.append(
+        h("small", {}, "회원 가입은 선택입니다. 로그인하면 추론 강도 조절·빠른 모드 같은 고급 베타 기능을 먼저 써 볼 수 있습니다. ",
+          "비밀번호는 이 기기에 저장하지 않습니다."),
+        h("div", { class: "row", style: "margin-top:6px;gap:6px" }, email, pw),
+        h("div", { class: "row", style: "margin-top:6px;gap:6px" },
+          h("button", { class: "btn primary", type: "button", onclick: (e) => go("login", e.target) }, "로그인"),
+          h("button", { class: "btn", type: "button", onclick: (e) => go("signup", e.target) }, "회원 가입")));
+      return;
+    }
+    const reasoning = (st.features || []).includes("reasoning");
+    const [effort, fast] = st.reasoning || ["", false];
+    const sel = h("select", {}, ...EFFORT_LABELS.map(([v, t]) => h("option", { value: v }, t)));
+    sel.value = effort || "";
+    const fastBox = h("input", { type: "checkbox" });
+    fastBox.checked = !!fast;
+    const save = async (patch) => {
+      const r = await api().set_beta_reasoning(patch.effort ?? null, patch.fast ?? null);
+      toast(r.ok ? "베타 설정을 저장했습니다" : (r.error || "저장하지 못했습니다"));
+    };
+    sel.addEventListener("change", () => save({ effort: sel.value }));
+    fastBox.addEventListener("change", () => save({ fast: fastBox.checked }));
+    box.append(
+      h("div", { class: "row", style: "align-items:center" },
+        h("small", { style: "flex:1;margin:0" }, `${st.email}로 로그인됨`),
+        h("button", { class: "btn", type: "button", onclick: async () => render(await api().account_auth("logout")) }, "로그아웃")),
+      reasoning ? h("div", { style: "margin-top:8px" },
+        h("label", { style: "font-weight:500" }, "추론 강도 (베타)"), sel,
+        h("small", {}, "모델이 답하기 전에 얼마나 깊게 생각할지 정합니다. 깊을수록 어려운 문제에 강하지만 느리고 토큰을 더 씁니다. ",
+          "Claude·GPT 계열에 적용되며, 받지 않는 모델에서는 자동으로 빠집니다."),
+        h("label", { style: "display:flex;align-items:center;font-weight:400;cursor:pointer;margin-top:6px" }, fastBox,
+          "빠른 모드 (Claude Opus 5.5 전용, 비용 2배)"),
+        h("small", {}, "같은 모델을 더 빠른 출력 속도로 부릅니다. 개인 Claude API 키로 Opus 5.5를 쓸 때만 적용되고, 한도에 걸리면 보통 속도로 다시 보냅니다."))
+        : h("small", {}, "지금 열린 베타 기능이 없습니다."),
+      h("details", { style: "margin-top:6px" }, h("summary", { style: "font-size:12px;cursor:pointer" }, "회원 탈퇴"),
+        (() => {
+          const pw = h("input", { type: "password", placeholder: "비밀번호 확인", autocomplete: "current-password" });
+          return h("div", { class: "row", style: "margin-top:6px;gap:6px" }, pw,
+            h("button", { class: "btn danger", type: "button", onclick: async () => {
+              if (!pw.value) return toast("비밀번호를 입력하세요.");
+              const r = await api().account_auth("delete", "", pw.value);
+              pw.value = "";
+              if (!r.ok) return toast(r.error || "탈퇴하지 못했습니다");
+              toast("탈퇴했습니다. 서버에서 계정을 지웠습니다");
+              render(r);
+            } }, "탈퇴"));
+        })()));
+  };
+  api().account_status(true).then((r) => render(r && r.ok ? r : null)).catch(() => render(null));
+  return box;
 }
 
 /* ---------- 사용법 가이드 (설정 → 사용법 가이드) ---------- */

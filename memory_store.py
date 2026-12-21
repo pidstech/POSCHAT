@@ -332,19 +332,25 @@ def format_hits(hits):
     return "\n".join(lines)
 
 
-def project_context(project, limit=12):
-    """프로젝트의 최근 설계 결정·진행 상태·TODO·이슈와 열린 인계."""
+def project_context(project, limit=12, task=None, include_handoffs=True):
+    """프로젝트의 최근 설계 결정·진행 상태·TODO·이슈와 열린 인계.
+    2.9.1: task를 주면 그 요청과 관계있는 항목만(memory_policy), 열린 인계는 include_handoffs일 때만."""
     import handoff
+    import memory_policy
 
     items = entries(layer="project", project=project, limit=limit * 3)
     order = {"status": 0, "decision": 1, "todo": 2, "issue": 3}
     items.sort(key=lambda e: (order.get(e["kind"], 9), -e["updated"]))
     lines = [f"[프로젝트 메모리: {project or '(프로젝트 없음)'}]"]
-    for e in items[:limit]:
-        lines.append(f"- [{e['kind']}] {(e['title'] + ': ') if e['title'] else ''}{e['text'][:400]}")
-    open_handoffs = handoff.list_handoffs(project=project, status="open", limit=3)
-    for h in open_handoffs:
-        lines.append(f"- [열린 인계 {h['task_id']}] {h['goal'][:200]} — {h.get('from_agent') or '?'}")
+    for e in items[:limit * 3]:
+        line = f"- [{e['kind']}] {(e['title'] + ': ') if e['title'] else ''}{e['text'][:400]}"
+        if task is None or memory_policy.relevant(line, task):
+            lines.append(line)
+        if len(lines) > limit:
+            break
+    if include_handoffs:
+        for h in handoff.list_handoffs(project=project, status="open", limit=3):
+            lines.append(f"- [열린 인계 {h['task_id']}] {h['goal'][:200]} — {h.get('from_agent') or '?'}")
     return "\n".join(lines) if len(lines) > 1 else ""
 
 

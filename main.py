@@ -558,6 +558,41 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
 
     # ---- 설정 ----
 
+    # ---- 2.9.1 회원(선택): 고급 베타 기능 ----
+
+    def account_status(self, refresh=False):
+        import account
+        try:   # 네트워크를 기다리는 동안 _lock을 잡지 않는다(화면이 멈추지 않게)
+            return {"ok": True, **account.refresh(self._config, force=bool(refresh))}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def account_auth(self, action, email="", password=""):
+        """action: signup | login | logout | delete. 비밀번호는 서버로만 보내고 어디에도 저장하지 않는다."""
+        import account
+        try:
+            if action == "signup":
+                data = account.signup(self._config, str(email), str(password))
+            elif action == "login":
+                data = account.login(self._config, str(email), str(password))
+            elif action == "logout":
+                data = account.logout(self._config)
+            elif action == "delete":
+                data = account.delete_account(self._config, str(password))
+            else:
+                return {"ok": False, "error": "알 수 없는 요청입니다."}
+            return {"ok": True, **data}
+        except account.AccountError as e:
+            return {"ok": False, "error": str(e)}
+
+    def set_beta_reasoning(self, effort=None, fast=None):
+        import account
+        try:
+            with self._lock:
+                return {"ok": True, **account.set_reasoning(self._config, effort, fast)}
+        except account.AccountError as e:
+            return {"ok": False, "error": str(e)}
+
     def save_settings(self, settings):
         mode = settings.get("api_mode", self._mode())
         url = api.endpoint_url(settings.get("responses_url", self._config.get("responses_url", "")),

@@ -217,14 +217,19 @@ class AiMemory:
             args["cwd"] = self.cwd
         return args
 
-    def start(self):
-        """열린 인계를 받고 최근 기억을 불러 프롬프트에 넣을 글로 만든다. (글, 화면에 보일 요약)"""
+    def start(self, task=None, accept_handoff=True):
+        """열린 인계를 받고 최근 기억을 불러 프롬프트에 넣을 글로 만든다. (글, 화면에 보일 요약)
+        2.9.1: accept_handoff가 아니면 인계를 받지 않는다(다른 세션의 열린 일이 새 대화로 넘어오지 않게).
+        task를 주면 그 요청과 관계있는 최근 기억만."""
+        import memory_policy
+
         parts, shown = [], []
-        try:
-            data = _call_json(self.server, "memory_handoff_accept", {**self.scope, "cwd": self.cwd})
-        except MCPError as e:
-            data = {}
-            shown.append(f"인계 확인 실패: {e}")
+        data = {}
+        if accept_handoff:
+            try:
+                data = _call_json(self.server, "memory_handoff_accept", {**self.scope, "cwd": self.cwd})
+            except MCPError as e:
+                shown.append(f"인계 확인 실패: {e}")
         handoff = data.get("handoff") if isinstance(data, dict) else None
         if isinstance(handoff, dict):
             agent = handoff.get("from_agent") or "다른 에이전트"
@@ -246,8 +251,11 @@ class AiMemory:
                 if isinstance(h, dict):
                     snippet = " ".join(str(h.get("snippet") or "").split())
                     lines.append(f"- {h.get('title') or h.get('path')} ({h.get('path', '')}): {_truncate(snippet, 300)}")
-            parts.append("\n".join(lines))
-            shown.append(f"최근 기억 페이지 {len(hits)}개")
+            if task is not None:
+                lines = memory_policy.filter_lines(lines, task)
+            if lines:
+                parts.append("\n".join(lines))
+                shown.append(f"관련 기억 페이지 {len(lines) - 1}개")
         return _truncate("\n\n".join(parts), MAX_NOTE_CHARS), shown
 
     def handoff(self, summary, files_touched, previous_id=None):
