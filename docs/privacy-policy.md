@@ -1,12 +1,13 @@
 # POSCHAT 개인정보 처리방침
 
-시행일: 2026년 10월 26일 · 적용 대상: POSCHAT 데스크톱 앱(Windows·macOS)과 안드로이드 앱(Microsoft Store판 포함)
+시행일: 2026년 12월 21일(2.9.1 선택 회원 기능 추가) · 적용 대상: POSCHAT 데스크톱 앱(Windows·macOS)과 안드로이드 앱(Microsoft Store판 포함)
 
 POSCHAT은 PIDS Tech. 팀이 만들고 관리하는 비공식 프로젝트입니다(포항공과대학교(POSTECH)의 공식 제품이 아닙니다).
 이 문서는 앱이 어떤 정보를 어디에 저장하고, 어디로 보내는지 설명합니다.
 
 ## 1. 요약
-- **우리(개발자)는 사용자의 대화·파일·계정 정보를 받거나 모으지 않습니다.** 개발자가 운영하는 서버는 새 버전을 알려 주고 설치 파일을 나눠 주는 업데이트 서버 하나뿐이며, 앱은 그 서버에 대화·파일·계정 정보를 보내지 않습니다.
+- **우리(개발자)는 사용자의 대화·파일을 받거나 모으지 않습니다.** 개발자가 운영하는 서버는 업데이트 서버와, 2.9.1부터 **선택 회원 서버**입니다. 앱은 이 서버들에 대화·파일·API 키를 보내지 않습니다.
+- 회원 가입은 선택입니다(고급 베타 기능용). 가입하면 **이메일과 비밀번호의 해시**만 회원 서버에 저장합니다. 가입하지 않으면 회원 서버에 아무것도 보내지 않습니다.
 - 사용자가 보낸 질문과 첨부는 **사용자가 고른 AI 모델 서비스**로 바로 전송됩니다.
 - 대화·설정·기록은 **사용자의 기기**에 저장되고, API 키·토큰은 운영체제의 보안 저장소에 둡니다.
 - 연결(커넥터)·동기화·외부 전송 기능은 **사용자가 켰을 때만** 동작합니다.
@@ -15,7 +16,7 @@ POSCHAT은 PIDS Tech. 팀이 만들고 관리하는 비공식 프로젝트입니
 | 무엇 | 어디 |
 |---|---|
 | 대화 내용, 첨부한 파일의 사본, 메모리, PO노트(녹음·받아쓰기), 연구 라이브러리, Lab 실험 기록, Code 에이전트 작업 기록 | 앱 데이터 폴더(Windows `%APPDATA%\PostechChat`, macOS `~/Library/Application Support/PostechChat`) |
-| API 키, 커넥터 토큰(GitHub·Google·Notion 등) | 운영체제 보안 저장소(Windows 자격 증명 관리자, macOS 키체인). 쓸 수 없을 때만 데이터 폴더의 권한 제한 파일 |
+| API 키, 커넥터 토큰(GitHub·Google·Notion 등), 회원 로그인 토큰 | 운영체제 보안 저장소(Windows 자격 증명 관리자, macOS 키체인). 쓸 수 없을 때만 데이터 폴더의 권한 제한 파일 |
 | 관측 기록(모델 이름, 걸린 시간, 토큰 수, 성공 여부) | 데이터 폴더의 `telemetry/events.jsonl`, 90일 보관. 질문·답변 내용은 남기지 않습니다 |
 
 앱을 지워도 데이터 폴더는 남습니다. 지우려면 데이터 폴더를 직접 지우세요.
@@ -28,6 +29,7 @@ POSCHAT은 PIDS Tech. 팀이 만들고 관리하는 비공식 프로젝트입니
 | 사용자가 고른 AI 모델 서비스: POSTECH GenAI API(기본), Anthropic Claude API, 사용자가 넣은 호환 API 주소 | 질문, 대화 맥락, 첨부한 파일·코드의 내용, 에이전트가 읽은 파일의 일부 | 질문을 보내거나 에이전트에게 일을 맡길 때 |
 | 로컬 AI(Ollama, 이 기기 안) | 위와 같음 | 'AI 실행 정책'에서 로컬 모델을 쓸 때. 기기 밖으로 나가지 않습니다 |
 | Ollama(`ollama.com`·`registry.ollama.ai`) | 일반적인 HTTP 정보 | '로컬 모델 간편 설정'이나 모델 받기를 누를 때 설치 파일(Windows)·모델 받기. 대화 내용은 보내지 않습니다 |
+| 회원 서버(PIDS Tech.가 운영, `pidstech.com/api/account`, HTTPS) — 가입·로그인한 사람만 | 이메일, 비밀번호(전송만, 서버에는 scrypt 해시만 저장), 로그인 토큰 | 가입·로그인·로그아웃·탈퇴할 때와, 베타 기능 확인(6시간에 한 번). 대화·파일·설정은 보내지 않습니다. 서버에는 이메일·비밀번호 해시·가입 시각·토큰 해시(30일 만료)만 남고, **설정 → POSCHAT 회원 → 회원 탈퇴**로 바로 지울 수 있습니다. 서버 기록에는 이메일을 남기지 않습니다 |
 | 업데이트 서버(PIDS Tech.가 운영) | 일반적인 HTTP 정보(IP 주소·시각·`POSCHAT` 이름표). 앱 버전·사용자 정보는 보내지 않습니다 | 새 버전 확인(설정에서 끌 수 있음)과 설치 파일 받기. Microsoft Store판은 확인만 하고 내려받지 않습니다 |
 | GitHub(`raw.githubusercontent.com`), 받지 못하면 업데이트 서버 | 일반적인 HTTP 정보(IP 주소·시각·`POSCHAT` 이름표) | 하루에 한 번 모델 목록(공개 저장소의 `models.json`) 받기(설정 → 업데이트에서 끌 수 있음). 받기만 하고 아무것도 보내지 않습니다 |
 | Hugging Face(`huggingface.co`) | 일반적인 HTTP 정보 | PO노트의 음성 인식 모델을 처음 받을 때. 음성은 이 기기 안에서만 처리합니다 |
@@ -71,7 +73,7 @@ POSCHAT은 만 14세 미만 아동을 대상으로 하지 않으며, 아동의 �
 ---
 
 ## Privacy Policy (English summary)
-POSCHAT is an unofficial project by the PIDS Tech. team; it is not an official product of POSTECH. **The only server the developer runs is the update server (new-version check and installer download); the app sends it no chats, files, or account data, and the developer does not collect any.**
+POSCHAT is an unofficial project by the PIDS Tech. team; it is not an official product of POSTECH. **The developer runs an update server and, since 2.9.1, an optional account server; the app sends neither any chats, files, or API keys.** Signing up is optional (for beta features): the account server stores only your email, a scrypt hash of your password, and hashed login tokens (30-day expiry). You can delete your account at any time in Settings → POSCHAT account.
 Your prompts and attachments are sent directly to the AI model service you choose (POSTECH GenAI API by default, Anthropic Claude API, a compatible endpoint you enter, or a local Ollama model that stays on your device).
 Chats, settings, and logs stay on your device; API keys and tokens are kept in the operating system's secure storage.
 The app contacts the update server to check for new versions (can be turned off; the Microsoft Store edition only checks; the server sees only your IP address and a generic HTTP request), GitHub (or the update server) once a day to download the public model list `models.json` (can be turned off; nothing is sent), Hugging Face to download the on-device speech model once, and paper services (arXiv, Semantic Scholar, Crossref, OpenAlex) when you search papers.

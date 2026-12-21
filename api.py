@@ -122,6 +122,8 @@ ANTHROPIC_LABELS = dict(ANTHROPIC_MODELS)
 # 안전 정책으로 답하지 않으면 서버가 Anthropic이 권하는 다른 모델로 다시 답하게 한다(fallbacks: "default").
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 ANTHROPIC_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"}
+# 2.9.1: 회원 베타 '빠른 모드'(speed: fast)를 받는 모델. 그 밖의 모델에는 보내지 않는다.
+ANTHROPIC_FAST_MODELS = {"claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2"}
 ANTHROPIC_EFFORT = "medium"  # 5 세대 모델에만 보낸다(이전 모델 일부는 effort를 받지 않는다)
 ANTHROPIC_MAX_TOKENS = 64000  # 스트리밍
 ANTHROPIC_MAX_TOKENS_ONCE = 16000  # 한 번에 받기(HTTP 시간 제한 안에 끝나도록)
@@ -156,6 +158,8 @@ class ApiSettings:
     chat_completions_url: str = ""
     model: str = DEFAULT_MODEL
     stream: bool = True
+    effort: str = ""               # 2.9.1 회원 베타: "" | low | medium | high | max ("" = 앱 기본값)
+    fast: bool = False             # 2.9.1 회원 베타: 빠른 모드(지원 모델만)
 
     @classmethod
     def from_config(cls, config):
@@ -170,6 +174,7 @@ class ApiSettings:
             else (config.get("openai_model") or DEFAULT_OPENAI_MODEL) if mode == OPENAI_MODE
             else normalize_model(config.get("model") or DEFAULT_MODEL),
             stream=bool(config.get("stream", True)),
+            **dict(zip(("effort", "fast"), _beta_reasoning(config))),
         )
 
 
@@ -514,8 +519,16 @@ def _ask_chat_completions(api_key, message, timeout, settings, on_delta, cancell
         "messages": [{"role": "user", "content": content}],
         "stream": bool(on_delta),
     }
+    if settings.effort and _reasoning_model(settings.model):
+        payload["reasoning_effort"] = _openai_effort(settings.effort)
     headers = _auth_headers(api_key, **{"Content-Type": "application/json"})
-    response = _post(settings.chat_completions_url, headers, payload, timeout, stream=bool(on_delta))
+    try:
+        response = _post(settings.chat_completions_url, headers, payload, timeout, stream=bool(on_delta))
+    except ApiError as e:
+        if "reasoning_effort" not in payload or "API 오류 400" not in str(e):
+            raise
+        payload.pop("reasoning_effort")    # 추론 강도를 받지 않는 게이트웨이·모델: 빼고 한 번 더
+        response = _post(settings.chat_completions_url, headers, payload, timeout, stream=bool(on_delta))
     if on_delta and not _is_json(response):
         try:
             return _read_stream(response, on_delta, cancelled)
@@ -622,7 +635,9 @@ def _anthropic_params(settings, message, images, stream, cache_prefix=0):
     params = {"model": settings.model, "max_tokens": ANTHROPIC_MAX_TOKENS if stream else ANTHROPIC_MAX_TOKENS_ONCE,
               "messages": [{"role": "user", "content": content}]}
     if _anthropic_effort_ok(settings.model):
-        params["output_config"] = {"effort": ANTHROPIC_EFFORT}
+        params["output_config"] = {"effort": settings.effort or ANTHROPIC_EFFORT}
+    if settings.fast and settings.model in ANTHROPIC_FAST_MODELS:
+        params["speed"] = "fast"
     if settings.model in ANTHROPIC_FALLBACK_MODELS:
         params["fallbacks"] = "default"
         return params, [ANTHROPIC_FALLBACK_BETA]
@@ -676,6 +691,15 @@ def _anthropic_usage(usage):
 def _ask_anthropic(api_key, message, timeout, settings, on_delta, cancelled, images=None, cache_prefix=0):
     params, betas = _anthropic_params(settings, message, images, bool(on_delta), cache_prefix)
     sdk = _anthropic_sdk()
+    try:
+        if sdk is not None:
+            return _ask_anthropic_sdk(sdk, api_key, params, betas, timeout, on_delta, cancelled)
+        return _ask_anthropic_http(api_key, params, betas, timeout, on_delta, cancelled)
+    except ApiError as e:
+        # 빠른 모드는 한도가 따로 있다: 한도(429)나 거절이면 보통 속도로 한 번 더
+        if "speed" not in params or not re.search(r"429|speed|fast", str(e)):
+            raise
+        params.pop("speed")
     if sdk is not None:
         return _ask_anthropic_sdk(sdk, api_key, params, betas, timeout, on_delta, cancelled)
     return _ask_anthropic_http(api_key, params, betas, timeout, on_delta, cancelled)
@@ -801,14 +825,27 @@ def list_anthropic_models(api_key, timeout=20):
 
 # ---- OpenAI Responses ----
 
-def _responses_payload(model, message, images, stream):
+def _openai_effort(effort):
+    """회원 베타 추론 강도 → OpenAI reasoning effort. max는 모든 모델이 받는 가장 높은 값(high)으로."""
+    return {"low": "low", "medium": "medium", "high": "high", "max": "high"}.get(effort or "", "")
+
+
+def _beta_reasoning(config):
+    try:
+        import account
+        return account.reasoning_settings(config)
+    except Exception:
+        return "", False
+
+
+def _responses_payload(model, message, images, stream, effort=""):
     content = message
     if images:
         content = [{"role": "user", "content": [{"type": "input_text", "text": message}] + [
             {"type": "input_image", "image_url": f"data:{mime};base64,{data}"} for mime, data in images]}]
     payload = {"model": model, "input": content, "stream": bool(stream), "store": False}
     if _reasoning_model(model):
-        payload["reasoning"] = {"effort": REASONING_EFFORT}
+        payload["reasoning"] = {"effort": _openai_effort(effort) or REASONING_EFFORT}
     return payload
 
 
@@ -821,7 +858,7 @@ def _reasoning_model(model):
 def _ask_responses(api_key, message, timeout, settings, on_delta, cancelled, images=None):
     if not settings.responses_url:
         raise ApiError("모델 선택(Responses API)을 쓰려면 설정에서 Responses API 주소를 입력하세요.")
-    payload = _responses_payload(settings.model, message, images, on_delta)
+    payload = _responses_payload(settings.model, message, images, on_delta, settings.effort)
     headers = {"x-api-key": api_key, "Content-Type": "application/json"}
     response = _post(settings.responses_url, headers, payload, timeout, stream=bool(on_delta))
     return _responses_result(response, on_delta, cancelled)
@@ -892,7 +929,7 @@ def _ask_openai(api_key, message, timeout, settings, on_delta, cancelled, images
         raise ApiError("OpenAI API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (GPT)'에서 키를 입력하세요.")
     url = f"{OPENAI_BASE_URL}/responses"
     headers = _openai_headers(api_key, **{"Content-Type": "application/json"})
-    payload = _responses_payload(settings.model, message, images, on_delta)
+    payload = _responses_payload(settings.model, message, images, on_delta, settings.effort)
     response = _send("POST", url, headers, payload, timeout, stream=bool(on_delta))
     if response.status_code == 400 and "reasoning" in payload and "reasoning" in response.text[:2000]:
         payload.pop("reasoning")   # 추론 설정을 받지 않는 모델: 빼고 한 번 더

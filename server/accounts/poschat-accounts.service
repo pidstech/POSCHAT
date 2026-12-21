@@ -1,0 +1,32 @@
+[Unit]
+Description=POSCHAT accounts (beta features)
+After=network.target
+
+[Service]
+User=poschat-acct
+Group=poschat-acct
+Environment=POSCHAT_ACCOUNTS_DB=/opt/poschat-accounts/db
+Environment=POSCHAT_ACCOUNTS_PORT=8790
+ExecStart=/usr/bin/python3 -I /opt/poschat-accounts/app/accounts_server.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadWritePaths=/opt/poschat-accounts/db
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
