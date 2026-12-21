@@ -19,6 +19,8 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 from net import ToolFailure, http
 
 DDG_HTML = "https://html.duckduckgo.com/html/"
+DDG_LITE = "https://lite.duckduckgo.com/lite/"   # 2.9.2: html이 막히면 lite로 한 번 더
+CACHE_SECONDS = 600                               # 같은 검색어는 10분 동안 다시 묻지 않는다(차단을 덜 부른다)
 OPENALEX = "https://api.openalex.org"
 MAX_BYTES = 15 * 1024 * 1024
 DEFAULT_CHARS = 12000
@@ -317,14 +319,39 @@ def parse_ddg(raw):
     return results
 
 
+def parse_ddg_lite(raw):
+    """DuckDuckGo lite 결과 → [{"title", "url", "snippet"}]. 결과 링크(result-link)와 요약(result-snippet)이 차례로 나온다."""
+    clean = lambda x: " ".join(html.unescape(re.sub(r"<[^>]+>", "", x or "")).split())  # noqa: E731
+    links = re.findall(r"""<a[^>]+href=["']([^"']+)["'][^>]*class=["'][^"']*result-link[^"']*["'][^>]*>(.*?)</a>""", raw, re.S) + \
+        re.findall(r"""<a[^>]+class=["'][^"']*result-link[^"']*["'][^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""", raw, re.S)
+    snippets = re.findall(r"""<td[^>]+class=["'][^"']*result-snippet[^"']*["'][^>]*>(.*?)</td>""", raw, re.S)
+    results = []
+    for i, (href, title) in enumerate(links):
+        url = _ddg_url(href)
+        if url.startswith(("http://", "https://")) and "duckduckgo.com/y.js" not in url:
+            results.append({"title": clean(title), "url": url, "snippet": clean(snippets[i]) if i < len(snippets) else ""})
+    return results
+
+
 def _ddg(query, limit):
-    try:
-        r = http("POST", DDG_HTML, data={"q": query}, timeout=25, headers={"Accept-Language": "ko,en;q=0.8"})
-    except ToolFailure as e:
-        raise _fail(e)
-    if r.status_code != 200:
-        raise WebError(f"DuckDuckGo가 검색을 받지 않았습니다(HTTP {r.status_code}).")
-    return parse_ddg(r.text)[:limit]
+    """DuckDuckGo(키 없음). html이 자동 요청을 막으면(HTTP 202 등) lite 주소로 한 번 더."""
+    last = None
+    for url, parse in ((DDG_HTML, parse_ddg), (DDG_LITE, parse_ddg_lite)):
+        try:
+            r = http("POST", url, data={"q": query}, timeout=25, headers={"Accept-Language": "ko,en;q=0.8"})
+        except ToolFailure as e:
+            last = _fail(e)
+            continue
+        if r.status_code == 200:
+            found = parse(r.text)[:limit]
+            if found:
+                return found
+            last = None
+        else:
+            last = WebError(f"DuckDuckGo가 검색을 받지 않았습니다(HTTP {r.status_code}).")
+    if last:
+        raise last
+    return []
 
 
 def _wikipedia(query, limit):
@@ -368,12 +395,30 @@ def _firecrawl(query, limit):
             for r in (data.get("data") or {}).get("web") or [] if r.get("url")]
 
 
+_cache = {}
+
+
 def search(query, limit=8):
-    """[{"title", "url", "snippet"}]. Firecrawl 키가 있으면 Firecrawl, 없거나 실패하면 DuckDuckGo, 그것도 안 되면 위키백과."""
+    """[{"title", "url", "snippet"}]. 차례: Firecrawl(키가 있으면) → DuckDuckGo(html·lite) →
+    본인 Claude·OpenAI 키의 공식 웹 검색(2.9.2, 키가 있으면) → 위키백과. 같은 검색어는 10분 동안 기억한다."""
+    import time
+
     query = " ".join(str(query or "").split())[:400]
     if not query:
         raise WebError("query가 비어 있습니다.")
     limit = max(1, min(20, int(limit or 8)))
+    key = (query.lower(), limit)
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < CACHE_SECONDS:
+        return [dict(r) for r in hit[1]]
+    found = _search(query, limit)
+    if len(_cache) > 200:
+        _cache.clear()
+    _cache[key] = (time.time(), found)
+    return [dict(r) for r in found]
+
+
+def _search(query, limit):
     errors = []
     if _has_firecrawl():
         try:
@@ -388,11 +433,19 @@ def search(query, limit=8):
             return found
     except WebError as e:
         errors.append(str(e))
+    try:
+        import web_search_api
+
+        found = web_search_api.search(query, limit)
+        if found:
+            return found
+    except Exception as e:   # 키 문제·한도 등: 다음 방법으로
+        errors.append(str(e)[:200])
     found = _wikipedia(query, limit)
     if found:
         return found
     raise WebError("웹 검색에 실패했습니다: " + ("; ".join(errors) or "결과 없음") + ". 논문은 paper_search, 아는 사이트는 web_fetch로 "
-                   "직접 읽으세요(설정의 Firecrawl API 키를 넣으면 웹 검색이 더 안정적입니다).")
+                   "직접 읽으세요(설정에 본인 Claude·OpenAI API 키나 Firecrawl 키가 있으면 웹 검색이 안정적입니다).")
 
 
 def format_results(query, results):

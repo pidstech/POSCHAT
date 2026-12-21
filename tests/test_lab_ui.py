@@ -153,6 +153,8 @@ class LabUiTests(unittest.TestCase):
                 page.wait_for_selector(".lab-sec:has(h3:has-text('지표')) td:has-text('acc')")
                 # 개요 → 두 Run 고르기 → 비교
                 page.click("#lab-tab-overview")
+                # 전체 시험 중 부하가 크면 두 번째 Run 줄이 늦게 그려진다: 두 줄이 될 때까지 기다린다
+                page.wait_for_function("document.querySelectorAll('.lab-table input[type=checkbox]').length === 2", timeout=15000)
                 boxes = page.locator(".lab-table input[type=checkbox]")
                 self.assertEqual(boxes.count(), 2)
                 boxes.nth(0).check()
