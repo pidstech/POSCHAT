@@ -383,6 +383,7 @@ async function openThread(id, leave = true) {
   if (!inView) $("#chat-title").textContent = thread.title;
   renderThreadModel();
   renderSidebar();
+  refreshThreadWorkspace();
   if (inView) document.querySelectorAll(".thread.active").forEach((t) => t.classList.remove("active"));
   renderMessages();
   if (S.chatStreams.has(id)) showStreaming(S.chatStreams.get(id));
@@ -718,9 +719,13 @@ function renderMessages() {
           input.focus();
         },
       }, h("b", {}, title), h("span", {}, sub))));
-    const sub = S.workspace.path
-      ? `작업 폴더: ${S.workspace.name}` + (S.config.agent_mode ? " · 에이전트 모드 켜짐" : "")
-      : "왼쪽 아래에서 작업 폴더를 고르면 파일을 읽고 고치는 에이전트로 일합니다";
+    const tws = S.threadWs;
+    const sub = tws && tws.mode !== "none" && S.config.agent_mode
+      ? (tws.mode === "session" ? "에이전트가 이 대화 전용 폴더에서 일합니다(아래 폴더 칩으로 내 폴더로 바꿀 수 있음)"
+        : `작업 폴더: ${tws.name} · 에이전트 모드 켜짐`)
+      : S.workspace.path
+        ? `작업 폴더: ${S.workspace.name}` + (S.config.agent_mode ? " · 에이전트 모드 켜짐" : "")
+        : "에이전트를 켜면 이 대화 전용 폴더에서 파일을 만들고 다룹니다";
     box.append(h("div", { class: "empty" }, h("h1", {}, "무엇을 도와드릴까요?"), h("p", {}, sub), sug));
   } else {
     for (const m of msgs) box.append(messageNode(m));
@@ -800,16 +805,60 @@ function updateSend() {
   }
 }
 
+// 2.9: 에이전트는 대화마다 정한 폴더에서 일한다. 새 대화는 '이 대화 폴더'(앱 데이터 폴더 안, 대화마다 새로),
+// 바꾸면 내 작업 폴더. 칩은 지금 대화의 폴더를 보이고, 누르면 바꾸기·열기 창
 function renderWorkspaceChip() {
   const chip = $("#ws-chip");
-  const ws = S.workspace;
+  const ws = S.threadWs;
   const agent = $("#agent-toggle").checked;
   let label;
-  if (!ws.path) label = "작업 폴더 선택";
-  else label = ws.name + (agent ? "" : " (일반 대화)");
+  if (ws && ws.mode !== "none") label = (ws.mode === "session" ? "이 대화 폴더" : ws.name) + (agent ? "" : " (일반 대화)");
+  else if (!S.workspace.path) label = "작업 폴더 선택";
+  else label = S.workspace.name + (agent ? "" : " (일반 대화)");
   chip.innerHTML = ICONS.folder;
   chip.append(h("span", {}, label));
-  chip.title = ws.path ? `${ws.path}\n클릭해서 바꾸기` : "작업 폴더를 고르면 에이전트가 파일을 다룰 수 있습니다";
+  chip.title = ws && ws.mode !== "none" ? (ws.mode === "session"
+    ? `이 대화만 쓰는 새 폴더에서 일합니다(다른 대화의 파일과 섞이지 않음)\n${ws.path}\n클릭해서 바꾸기·열기`
+    : `${ws.path}\n클릭해서 바꾸기·열기`) : "작업 폴더를 고르면 에이전트가 파일을 다룰 수 있습니다";
+}
+
+async function refreshThreadWorkspace() {
+  const id = S.currentId;
+  const info = id ? await api().thread_workspace_info(id) : null;
+  if (id !== S.currentId) return;
+  S.threadWs = info && info.ok ? info : null;
+  renderWorkspaceChip();
+  if (S.thread && !S.thread.messages.length) renderMessages();
+}
+
+function chooseThreadWorkspace() {
+  if (!S.currentId || !S.threadWs) return chooseWorkspace();
+  const id = S.currentId;
+  const ws = S.threadWs;
+  const set = async (close, mode, choose = false) => {
+    const res = await api().set_thread_workspace(id, mode, choose);
+    close(null);
+    if (!res || !res.ok) return toast((res && res.error) || "폴더를 바꾸지 못했습니다");
+    if (id === S.currentId) S.threadWs = res;
+    if (choose && res.folder) {
+      S.workspace = { ...S.workspace, path: res.folder, name: res.folder_name };
+      renderSidebar();
+    }
+    renderWorkspaceChip();
+    toast(res.mode === "session" ? "이 대화 전용 폴더에서 일합니다" : `${res.name} 폴더에서 일합니다`);
+  };
+  const body = h("div", { class: "ws-choice" },
+    h("p", {}, "에이전트가 이 대화에서 파일을 읽고 만들 폴더입니다."),
+    h("p", { class: "muted" }, "지금: ", h("b", {}, ws.mode === "none" ? "없음(일반 대화)" : ws.mode === "session" ? "이 대화 폴더" : ws.name),
+      h("br"), h("small", {}, ws.path)),
+    h("small", { class: "muted" }, "이 대화 폴더는 대화마다 새로 만들어져 다른 작업의 파일·맥락과 섞이지 않습니다. 대화를 지우면 함께 지워집니다. "
+      + "내 폴더의 파일을 다루려면 작업 폴더로 바꾸세요(Code·Lab도 그 폴더를 씁니다)."));
+  const buttons = ws.mode === "none" ? [] : [{ label: "폴더 열기", action: () => api().open_thread_folder(id) }];
+  if (ws.mode !== "session") buttons.push({ label: "이 대화 폴더로", action: (close) => set(close, "session") });
+  if (ws.folder && !(ws.mode === "folder" && ws.path === ws.folder)) buttons.push({ label: `작업 폴더(${ws.folder_name})로`, action: (close) => set(close, "folder") });
+  buttons.push({ label: "다른 폴더 고르기…", action: (close) => set(close, "folder", true) });
+  buttons.push({ label: "닫기", class: "primary", value: null });
+  modal({ title: "이 대화의 작업 폴더", body, buttons });
 }
 
 // 2.5 컴퓨터 조작 스위치: Windows에서 '연결·도구 → 커넥터'의 기능을 켰을 때만 보인다. 앱을 다시 열면 꺼진 채로 시작한다
@@ -1815,7 +1864,7 @@ const GUIDE = [
   ["처음 시작하기", `
 1. **설정 → POSTECH GenAI API 키**에 본인의 키를 넣고 저장합니다. 본인 Claude API 키로 쓰려면 **API 방식 → 일반 AI 모델 (Claude)**를 고르고 Claude API 키를 넣습니다.
 2. 입력창에 질문을 쓰고 **Enter**로 보냅니다(줄바꿈은 Shift+Enter).
-3. 파일을 다루게 하려면 왼쪽 아래 **작업 폴더**를 고르고 오른쪽 위 **에이전트** 스위치를 켭니다.
+3. 에이전트로 일하게 하려면 오른쪽 위 **에이전트** 스위치를 켭니다. 새 대화마다 그 대화만 쓰는 새 폴더에서 파일을 만들고 다룹니다(다른 대화와 섞이지 않음). 내 폴더의 파일을 다루려면 입력창 아래 폴더 칩을 눌러 **작업 폴더**로 바꿉니다.
 
 새 대화는 왼쪽 위 **새 채팅**(Ctrl+Shift+O, 맥은 ⌘+Shift+O)으로 만들고, 대화 목록에 마우스를 올리면 이름 바꾸기·삭제 아이콘이 나옵니다.
 
@@ -2146,8 +2195,7 @@ async function chooseWorkspace() {
   S.workspace = res.workspace;
   S.skills = res.skills;
   renderSidebar();
-  renderWorkspaceChip();
-  if (S.thread && !S.thread.messages.length) renderMessages();
+  refreshThreadWorkspace();
 }
 
 const isNarrow = () => window.matchMedia("(max-width: 720px)").matches;
@@ -2229,7 +2277,7 @@ function bindUI() {
   $("#app").addEventListener("click", (e) => { if (e.target === $("#app") && isNarrow()) setCollapsed(true); });
   if (isNarrow()) setCollapsed(true);
   $("#btn-workspace").addEventListener("click", chooseWorkspace);
-  $("#ws-chip").addEventListener("click", chooseWorkspace);
+  $("#ws-chip").addEventListener("click", chooseThreadWorkspace);
   $("#btn-skills").addEventListener("click", showSkills);
   $("#btn-mcp").addEventListener("click", () => showHub());
   $("#btn-memory").addEventListener("click", async () => { S.memory = await api().list_memory(); showMemory(); });
@@ -2248,7 +2296,7 @@ function bindUI() {
     renderSidebar();
   });
   $("#desktop-toggle").addEventListener("change", (e) => {
-    if (e.target.checked) toast("컴퓨터 조작을 켰습니다. 보내면 POSCHAT 창이 최소화되고 AI가 묻지 않고 조작합니다. 멈추기: Ctrl+Alt+Esc");
+    if (e.target.checked) toast("컴퓨터 조작을 켰습니다. 보내면 POSCHAT 창이 최소화되고 AI가 파란 AI 커서로 묻지 않고 조작합니다(내 마우스 커서는 그대로). 멈추기: Ctrl+Alt+Esc");
   });
   $("#agent-toggle").addEventListener("change", (e) => {
     S.config.agent_mode = e.target.checked;

@@ -261,6 +261,7 @@ class RunRecord:
     purpose: str = ""
     error: str = ""
     ended: float = 0.0       # 기록까지 다 남긴 시각(0이면 아직)
+    sandboxed: bool = False  # 2.9: 샌드박스 안에서 실행했는지
 
     def to_dict(self, tail=True):
         d = asdict(self)
@@ -303,9 +304,10 @@ class RunManager:
         with self._lock:
             return [r for r in self._runs.values() if r.status == "running"]
 
-    def start(self, workspace, command, timeout=DEFAULT_TIMEOUT, purpose="", extra_env=None, on_exit=None):
+    def start(self, workspace, command, timeout=DEFAULT_TIMEOUT, purpose="", extra_env=None, on_exit=None, sandbox=None):
         """명령을 시작한다. extra_env: 더할 환경 변수(비밀 이름은 넣지 않는다, Lab의 파라미터 등).
-        on_exit(rec): 끝나고 기록까지 남긴 뒤 부른다(Lab Run 기록 갱신)."""
+        on_exit(rec): 끝나고 기록까지 남긴 뒤 부른다(Lab Run 기록 갱신).
+        sandbox(2.9): {"network": bool}이면 sandbox.wrap으로 감싸 실행한다(로컬 POSIX만, 쓸 수 없으면 그냥 실행)."""
         command = str(command or "").strip()
         if not command:
             raise RunnerError("실행할 명령을 입력하세요.")
@@ -335,7 +337,17 @@ class RunManager:
                 extra = {k: v for k, v in env.items() if k in (extra_env or {}) or k.startswith("PYTHON")}
                 proc = remote_fs.connection(root.host).popen(root.path, command, extra, SECRET_ENV.pattern)
             else:
-                proc = subprocess.Popen(command, **popen)
+                argv = None
+                if sandbox is not None and os.name != "nt":
+                    import sandbox as sbx
+
+                    argv = sbx.wrap(command, str(root), network=bool(sandbox.get("network", True)))
+                if argv:
+                    rec.sandboxed = True
+                    popen.pop("executable", None)
+                    proc = subprocess.Popen(argv, **{**popen, "shell": False})
+                else:
+                    proc = subprocess.Popen(command, **popen)
         except OSError as e:
             raise RunnerError(f"명령을 시작하지 못했습니다: {e}")
         with self._lock:

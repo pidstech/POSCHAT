@@ -39,6 +39,7 @@ MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP = 0x0020, 0x0040
 MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL = 0x0800, 0x1000
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0001, 0x0002, 0x0004
 WHEEL_DELTA = 120
+WM_MOUSEMOVE = 0x0200
 SRCCOPY, CAPTUREBLT, HALFTONE = 0x00CC0020, 0x40000000, 4
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 SM_CXSCREEN, SM_CYSCREEN = 0, 1
@@ -137,6 +138,11 @@ if SUPPORTED:
                     ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
 
     user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+    user32.SetCursorPos.argtypes = (ctypes.c_int, ctypes.c_int)
+    user32.WindowFromPoint.argtypes = (wintypes.POINT,)
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.ScreenToClient.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+    user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
     user32.SendInput.restype = wintypes.UINT
     user32.GetDC.restype = wintypes.HDC
     user32.GetDC.argtypes = (wintypes.HWND,)
@@ -207,6 +213,63 @@ class WinDesktop:
         self._watch = None
         self._watch_stop = threading.Event()
         self._hidden = []   # hide_own으로 최소화한 이 앱의 창(끝나면 되살린다)
+        self.ai = None      # 2.9: 사용자 커서와 따로 보이는 AI 커서(ai_cursor_win.AiCursor)
+        self._borrowed = 0
+
+    # ---- 2.9 AI 커서: 사용자 커서를 쓰지 않는다 ----
+
+    def show_ai_cursor(self):
+        import ai_cursor_win
+
+        try:
+            self.ai = ai_cursor_win.AiCursor()
+            if not self.ai.show(*self.cursor()):
+                self.ai = None
+        except Exception:
+            self.ai = None
+        return self.ai is not None
+
+    def hide_ai_cursor(self):
+        if self.ai is not None:
+            try:
+                self.ai.close()
+            finally:
+                self.ai = None
+
+    def _ai_to(self, x, y, glide=True):
+        if self.ai is not None:
+            try:
+                self.ai.glide(x, y) if glide else self.ai._place(x, y)
+            except Exception:
+                pass
+
+    def borrow(self):
+        """클릭·스크롤·끌기 동안만 시스템 커서를 빌리고, 끝나면 사용자가 두었던 자리로 돌려놓는다."""
+        desk = self
+
+        class _Borrow:
+            def __enter__(self):
+                desk._borrowed += 1
+                self.pos = desk.cursor() if desk._borrowed == 1 else None
+                return self
+
+            def __exit__(self, *exc):
+                desk._borrowed -= 1
+                if self.pos is not None:
+                    time.sleep(0.03)
+                    with _DpiAware():
+                        user32.SetCursorPos(int(self.pos[0]), int(self.pos[1]))
+        return _Borrow()
+
+    def hover(self, x, y):
+        """마우스 '옮기기' 동작: AI 커서만 옮기고, 그 자리의 창에 마우스 이동 메시지를 보낸다(사용자 커서는 그대로)."""
+        self._ai_to(x, y)
+        with _DpiAware():
+            pt = wintypes.POINT(int(x), int(y))
+            hwnd = user32.WindowFromPoint(pt)
+            if hwnd:
+                user32.ScreenToClient(hwnd, ctypes.byref(pt))
+                user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, (pt.y & 0xFFFF) << 16 | (pt.x & 0xFFFF))
 
     # ---- 화면 ----
 
@@ -215,7 +278,13 @@ class WinDesktop:
             return user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
 
     def capture(self, width, height):
-        """주 모니터 전체를 width×height로 줄여 PNG로."""
+        """주 모니터 전체를 width×height로 줄여 PNG로. (AI 커서는 찍히지 않는다)"""
+        if self.ai is not None:
+            with self.ai.capture_hidden():
+                return self._capture(width, height)
+        return self._capture(width, height)
+
+    def _capture(self, width, height):
         with _DpiAware():
             sw, sh = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
             screen = user32.GetDC(None)
@@ -264,28 +333,33 @@ class WinDesktop:
             nx = int(round(x * 65535 / max(sw - 1, 1)))
             ny = int(round(y * 65535 / max(sh - 1, 1)))
             self._send(self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, nx, ny))
+        self._ai_to(x, y, glide=False)
 
     def button(self, button, down):
         flags = BUTTONS[button][0 if down else 1]
         self._send(self._mouse(flags))
 
     def click(self, x, y, button="left", count=1):
-        self.move(x, y)
-        time.sleep(0.03)
-        down, up = BUTTONS[button]
-        for i in range(count):
-            self._send(self._mouse(down), self._mouse(up))
-            if i + 1 < count:
-                time.sleep(0.06)
+        self._ai_to(x, y)   # AI 커서가 먼저 가고, 누르는 순간만 시스템 커서를 빌린다
+        with self.borrow():
+            self.move(x, y)
+            time.sleep(0.03)
+            down, up = BUTTONS[button]
+            for i in range(count):
+                self._send(self._mouse(down), self._mouse(up))
+                if i + 1 < count:
+                    time.sleep(0.06)
 
     def scroll(self, x, y, dy=0, dx=0):
         """dy>0이면 아래로, dx>0이면 오른쪽으로(칸 수)."""
-        self.move(x, y)
-        time.sleep(0.03)
-        if dy:
-            self._send(self._mouse(MOUSEEVENTF_WHEEL, data=-dy * WHEEL_DELTA))
-        if dx:
-            self._send(self._mouse(MOUSEEVENTF_HWHEEL, data=dx * WHEEL_DELTA))
+        self._ai_to(x, y)
+        with self.borrow():
+            self.move(x, y)
+            time.sleep(0.03)
+            if dy:
+                self._send(self._mouse(MOUSEEVENTF_WHEEL, data=-dy * WHEEL_DELTA))
+            if dx:
+                self._send(self._mouse(MOUSEEVENTF_HWHEEL, data=dx * WHEEL_DELTA))
 
     # ---- 키보드 ----
 

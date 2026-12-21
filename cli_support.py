@@ -228,6 +228,25 @@ def load_rules(workspace, cli_allow=(), cli_deny=(), ask_trust=None, note=None):
     return rules
 
 
+def load_hooks(workspace, ask_trust=None, note=None):
+    """2.9: 사용자 설정 + (믿는) 프로젝트 설정의 훅 → hooks.parse 꼴. 잘못된 설정은 ValueError."""
+    import hooks as hooks_mod
+
+    mine = hooks_mod.parse(user_settings().get("hooks"))
+    project = hooks_mod.parse(project_settings(workspace).get("hooks"))
+    if project:
+        listing = [f"hook {ev}: {h['command']}" for ev, items in project.items() for h in items]
+        if is_trusted(workspace):
+            pass
+        elif ask_trust is not None and ask_trust(listing):
+            trust(workspace)
+        else:
+            if note:
+                note("프로젝트 설정(.poschat/settings.json)의 훅은 실행하지 않습니다(믿는다고 답하지 않음).")
+            project = {}
+    return hooks_mod.merge(mine, project)
+
+
 # ---- @파일 ----
 
 def expand_mentions(text, workspace):

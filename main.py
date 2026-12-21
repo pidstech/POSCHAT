@@ -363,6 +363,74 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         self._push({"type": "message", "thread_id": thread_id, "message": msg})
         return msg
 
+    # ---- 2.9: 대화마다 작업 폴더 ----
+
+    def _thread_workspace(self, thread):
+        """에이전트가 이 대화에서 일할 폴더. 새 대화는 대화 전용 폴더(앱 데이터 폴더/sessions/<ID>),
+        '내 폴더'로 바꾼 대화는 그 폴더, 2.9 전 대화는 예전처럼 사이드바의 작업 폴더(없으면 대화 전용 폴더)."""
+        thread = thread or {}
+        mode = thread.get("workspace_mode")
+        if mode == "folder":
+            path = thread.get("workspace") or ""
+            if path and os.path.isdir(path):
+                return path
+            mode = "session"
+        if mode != "session" and self._workspace():
+            return self._workspace()
+        if not thread.get("id"):
+            return self._workspace()
+        # 작업 폴더를 고른 적이 없는 사용자는 예전처럼 일반 대화(모든 메시지가 에이전트 실행이 되지 않게). 칩에서 고르면 쓴다
+        if not self._workspace() and not thread.get("workspace_chosen"):
+            return ""
+        return str(storage.session_dir(thread["id"], create=False))
+
+    def thread_workspace_info(self, thread_id):
+        thread = storage.load_thread(thread_id)
+        if thread is None:
+            return {"ok": False, "error": "대화를 찾을 수 없습니다."}
+        path = self._thread_workspace(thread)
+        session = bool(path) and storage.is_session_dir(path)
+        return {"ok": True, "mode": "none" if not path else "session" if session else "folder", "path": path,
+                "name": "이 대화 폴더" if session else os.path.basename(path.rstrip("\\/")),
+                "folder": self._workspace() or "", "folder_name": os.path.basename(self._workspace().rstrip("\\/")) if self._workspace() else ""}
+
+    def set_thread_workspace(self, thread_id, mode, choose=False):
+        """mode: "session"(대화 전용 폴더) | "folder"(사이드바의 작업 폴더, choose면 폴더 고르기 창)."""
+        path = ""
+        if mode == "folder":
+            if choose or not self._workspace():
+                result = self._window.create_file_dialog(webview.FOLDER_DIALOG, directory=self._workspace() or os.path.expanduser("~"))
+                if not result:
+                    return self.thread_workspace_info(thread_id)
+                path = os.path.normpath(result[0] if isinstance(result, (list, tuple)) else result)
+                with self._lock:
+                    self._config["workspace"] = path   # 사이드바의 작업 폴더도 이 폴더로(Code·Lab과 같이 씀)
+                    storage.save_config(self._config)
+            else:
+                path = self._workspace()
+        elif mode != "session":
+            return {"ok": False, "error": "알 수 없는 폴더 방식입니다."}
+        with self._lock:
+            thread = storage.load_thread(thread_id)
+            if thread is None:
+                return {"ok": False, "error": "대화를 찾을 수 없습니다."}
+            thread["workspace_mode"] = mode
+            thread["workspace"] = path if mode == "folder" else ""
+            thread["workspace_chosen"] = True
+            storage.save_thread(thread, update_timestamp=False)
+        return self.thread_workspace_info(thread_id)
+
+    def open_thread_folder(self, thread_id):
+        thread = storage.load_thread(thread_id)
+        if thread is None:
+            return {"ok": False, "error": "대화를 찾을 수 없습니다."}
+        path = self._thread_workspace(thread)
+        if storage.is_session_dir(path):
+            storage.session_dir(thread_id)
+        if path and os.path.isdir(path):
+            open_path(path)
+        return {"ok": True}
+
     def _workspace_info(self):
         ws = self._workspace()
         return {
@@ -1443,6 +1511,14 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         if not text and not attachment_ids:
             return {"ok": False, "error": "메시지가 비어 있습니다."}
         workspace = self._workspace()
+        if not text.startswith("/init"):   # 2.9: 에이전트는 대화마다 정한 폴더에서 일한다(/init은 사이드바의 작업 폴더)
+            loaded = storage.load_thread(thread_id)
+            workspace = self._thread_workspace(loaded) if loaded else workspace
+            if workspace and storage.is_session_dir(workspace):
+                if agent_mode or desktop:
+                    storage.session_dir(thread_id)   # 처음 쓸 때 만든다
+                else:
+                    workspace = ""
         task, forced, command = text or "첨부한 파일을 살펴보고 내용을 알려 주세요.", None, None
 
         if text.startswith("/"):
@@ -1575,7 +1651,9 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             history_messages=int(self._config.get("history_messages", 20)),
             on_status=on_status,
             on_tool=on_tool,
-            confirm=lambda kind, title, detail: self._confirm(thread_id, kind, title, detail, alive, run["allow"]),
+            # 2.9: 대화 전용 폴더(앱 데이터 폴더 안, 사용자 파일 없음)의 파일 수정은 묻지 않는다
+            confirm=lambda kind, title, detail: (kind == "edit" and storage.is_session_dir(workspace or "")) or
+            self._confirm(thread_id, kind, title, detail, alive, run["allow"]),
             cancelled=lambda: not alive(),
             thread_id=thread_id,
             share_threads=bool(self._config.get("share_threads", True)),

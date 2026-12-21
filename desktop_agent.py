@@ -12,6 +12,7 @@
 - 백엔드(desktop_win.WinDesktop)는 실제 픽셀 좌표로 일한다. 시험에서는 가짜 백엔드를 넣는다.
 """
 import base64
+import contextlib
 import json
 import threading
 import time
@@ -62,6 +63,12 @@ class DesktopAgent:
     def start(self, hide_app=True):
         """비상 정지 감시를 켜고, hide_app이면 POSCHAT 창을 최소화한다(작업 화면을 가리지 않게)."""
         self.backend.start_watch(self.emergency_stop)
+        show = getattr(self.backend, "show_ai_cursor", None)   # 2.9: 사용자 커서와 따로 보이는 AI 커서
+        if show is not None:
+            try:
+                show()
+            except Exception:
+                pass
         if hide_app:
             try:
                 self.backend.hide_own()
@@ -72,6 +79,12 @@ class DesktopAgent:
     def finish(self):
         try:
             self.backend.stop_watch()
+            hide = getattr(self.backend, "hide_ai_cursor", None)
+            if hide is not None:
+                try:
+                    hide()
+                except Exception:
+                    pass
         finally:
             try:
                 self.backend.restore_own()
@@ -171,7 +184,8 @@ class DesktopAgent:
     def move(self, x, y):
         self._guard("move", {"x": x, "y": y})
         px, py = self._pt(x, y)
-        self.backend.move(px, py)
+        hover = getattr(self.backend, "hover", None)   # 2.9: 사용자 커서는 그대로 두고 AI 커서만
+        (hover or self.backend.move)(px, py)
         self._settle(0.2)
         return f"마우스를 ({x}, {y})로 옮겼습니다."
 
@@ -180,17 +194,19 @@ class DesktopAgent:
         a = self._pt(x, y)
         b = self._pt(to_x, to_y, "to_x, to_y")
         self._emit(action="drag", status="running", summary=f"({x}, {y}) → ({to_x}, {to_y})")
-        self.backend.move(*a)
-        time.sleep(0.05)
-        self.backend.button("left", True)
-        try:
-            steps = 12
-            for i in range(1, steps + 1):   # 한 번에 옮기면 끌기로 알아보지 못하는 프로그램이 있다
-                self._check_stop()
-                self.backend.move(a[0] + (b[0] - a[0]) * i // steps, a[1] + (b[1] - a[1]) * i // steps)
-                time.sleep(0.02)
-        finally:
-            self.backend.button("left", False)
+        borrow = getattr(self.backend, "borrow", None)   # 2.9: 끄는 동안만 시스템 커서를 빌리고 돌려놓는다
+        with (borrow() if borrow else contextlib.nullcontext()):
+            self.backend.move(*a)
+            time.sleep(0.05)
+            self.backend.button("left", True)
+            try:
+                steps = 12
+                for i in range(1, steps + 1):   # 한 번에 옮기면 끌기로 알아보지 못하는 프로그램이 있다
+                    self._check_stop()
+                    self.backend.move(a[0] + (b[0] - a[0]) * i // steps, a[1] + (b[1] - a[1]) * i // steps)
+                    time.sleep(0.02)
+            finally:
+                self.backend.button("left", False)
         self._settle()
         return f"({x}, {y})에서 ({to_x}, {to_y})로 끌었습니다."
 

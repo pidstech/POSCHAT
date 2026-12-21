@@ -30,12 +30,34 @@ FRESH_RE = re.compile(
     re.I)
 YEAR_RE = re.compile(r"(?<!\d)(20\d\d)\s*년?")
 # 검색이 필요 없는 요청(글쓰기·번역·코드 등). 최신 신호가 있어도 '최신 문법으로 고쳐 줘' 같은 것은 찾지 않는다
+# 2.9: 사용자가 대놓고 찾아 달라는 요청(사용자 제보: "검색을 좀 해봐"에 '검색 도구가 없다'고 답함)
+EXPLICIT_RE = re.compile(r"검색|찾아\s*(봐|보|줘|주|서)|구글링|인터넷에서|웹에서|\b(search|look\s*up|google)\b", re.I)
+# 2.9: 모델이 모르는 것을 찾아 달라고 앱에 요청하는 꼴(채팅 모드). 첫 줄에 [[검색: 검색어]]
+SEARCH_TAG_RE = re.compile(r"^\s*\[\[\s*(?:검색|search)\s*[:：]\s*(.{2,200}?)\s*\]\]", re.I)
+SEARCH_RULE = ("[웹 검색]\n이 앱은 웹을 찾을 수 있습니다. '검색 도구가 없다'고 답하지 마세요. 최신 정보가 필요하거나, 잘 모르는 고유명사(서비스·회사·제품·"
+               "사람·행사)라 확신할 수 없거나, 사용자가 검색해 달라고 하면 다른 말 없이 첫 줄에 [[검색: 검색어]] 한 줄만 쓰세요"
+               "(검색어는 이전 대화를 반영해 구체적으로). 앱이 찾은 결과를 붙여 다시 묻습니다. 아는 것이 확실하면 바로 답하세요.")
 SKIP_RE = re.compile(r"번역|translate|고쳐\s*줘|다듬어|교정|요약해|정리해|코드|함수|버그|에러|오류\s*메시지|문법|맞춤법", re.I)
+
+
+def explicit(text):
+    return bool(EXPLICIT_RE.search(str(text or "")[:2000]))
+
+
+def search_tag(reply):
+    """모델 답의 [[검색: 검색어]] → 검색어(없으면 None)."""
+    m = SEARCH_TAG_RE.match(str(reply or ""))
+    return m.group(1).strip() if m else None
 
 
 def needs_web(text, now=None):
     text = str(text or "")
-    if not text.strip() or len(text) > 2000 or SKIP_RE.search(text):
+    if not text.strip() or len(text) > 2000:
+        return False
+    strong = re.search(r"검색|구글링|인터넷|웹에서|\b(search|google)\b", text, re.I)
+    if explicit(text) and (strong or not SKIP_RE.search(text)) and len(make_query(text)) >= 6 and not re.fullmatch(r"\s*(좀|빨리|다시|한번|그거)?\s*(인터넷\s*)?(검색|찾아).*", text):
+        return True   # '검색 빨리 해봐'처럼 무엇을 찾을지 없는 요청은 모델이 [[검색: …]]으로 검색어를 정한다
+    if SKIP_RE.search(text):
         return False
     if FRESH_RE.search(text):
         return True
@@ -71,11 +93,11 @@ def _fetch_all(urls, query, wait):
     return dict(out)
 
 
-def context(text, on_status=None, on_tool=None, now=None):
+def context(text, on_status=None, on_tool=None, now=None, query=None):
     """(프롬프트에 넣을 [웹 검색 결과] 블록, 출처 목록). 검색이 실패하면 ('', [])와 함께 그 사실을 밝히는 블록을 돌려준다."""
     import web_research
 
-    query = make_query(text)
+    query = (str(query).strip()[:MAX_QUERY] if query else "") or make_query(text)
     today = time.strftime("%Y-%m-%d (%a)", time.localtime(now))
     if on_status:
         on_status(f"웹에서 찾는 중: {query[:60]}")

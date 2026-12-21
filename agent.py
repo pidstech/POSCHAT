@@ -840,21 +840,46 @@ class Agent:
             parts.append("[이전 대화]\n" + history_text)
         parts += self.attachment_blocks
         parts.append("[현재 요청]\n" + task)
-        self.on_status("답변을 작성하는 중...")
-        return self._ask("\n\n".join(parts), on_delta=self.on_delta, images=self.images, purpose="chat", augment=self._web_augment(task))
+        return self._chat_with_web("\n\n".join(parts), task)
 
-    def _web_augment(self, task):
-        """2.8 채팅 모드 '검색 후 답하기': 최신 정보가 필요한 요청이면, 로컬 모델이 답하게 됐을 때 엔진이 부를 검색 함수."""
+    def _chat_with_web(self, prompt, task):
+        """2.9 채팅 모드 웹 검색(Cloud·로컬 모두, 사용자 제보: Sonnet·자동에서 '검색 도구가 없다'고 답함).
+        - 최신 정보·검색 요청이 분명하면 앱이 먼저 찾아 붙인다.
+        - 아니면 모델이 모르는 것을 [[검색: 검색어]]로 요청할 수 있게 하고, 그러면 찾아서 다시 묻는다(한 번)."""
         import web_answer
 
-        if not self.web or self.engine is None or not web_answer.needs_web(task):
-            return None
-
-        def augment():
-            block, _ = web_answer.context(task, on_status=self.on_status, on_tool=self.on_tool)
+        if not self.web:
             self.on_status("답변을 작성하는 중...")
-            return block
-        return augment
+            return self._ask(prompt, on_delta=self.on_delta, images=self.images, purpose="chat")
+        searched = False
+        if web_answer.needs_web(task):
+            block, _ = web_answer.context(task, on_status=self.on_status, on_tool=self.on_tool)
+            prompt = web_answer.insert(prompt, block)
+            searched = True
+        else:
+            prompt = web_answer.insert(prompt, web_answer.SEARCH_RULE)
+        self.on_status("답변을 작성하는 중...")
+        on_delta = None
+        if self.on_delta is not None and not searched:
+            def on_delta(text):   # [[검색: …]] 요청은 화면에 보이지 않는다
+                head = THINK_BLOCK_RE.sub("", text).lstrip()
+                if head.startswith("[[") or head == "[":
+                    return
+                self.on_delta(text)
+        else:
+            on_delta = self.on_delta
+        reply = self._ask(prompt, on_delta=on_delta, images=self.images, purpose="chat")
+        query = None if searched else web_answer.search_tag(THINK_BLOCK_RE.sub("", reply or ""))
+        if not query:
+            return reply
+        block, _ = web_answer.context(task, on_status=self.on_status, on_tool=self.on_tool, query=query)
+        prompt = prompt.replace(web_answer.SEARCH_RULE, block, 1)
+        self.on_status("답변을 작성하는 중...")
+        reply = self._ask(prompt, on_delta=self.on_delta, images=self.images, purpose="chat")
+        if web_answer.search_tag(reply):   # 또 검색을 요청하면 결과만으로 답하게 한 번 더
+            reply = self._ask(prompt + "\n\n(검색은 이미 했습니다. 위 결과와 아는 것으로 지금 답하세요.)", on_delta=self.on_delta,
+                              images=self.images, purpose="chat")
+        return reply
 
     # ---- 에이전트 루프 ----
 
@@ -1101,15 +1126,29 @@ class Agent:
                    f"({', '.join(sorted(self._known_actions())[:40])}). 사용자에게 답하려면 done의 answer에 쓰세요.")
             self.on_tool(f"⚠ 알 수 없는 단계: {name}", obs)
             return obs
+        hooks = getattr(self, "hooks", None)   # 2.9: 사용자 훅(CLI 설정의 PreToolUse·PostToolUse)
+        if hooks is not None:
+            reason = hooks.pre(name, args)
+            if reason:
+                self.on_tool(f"⛔ 훅이 {name} 단계를 막았습니다", reason)
+                return f"사용자 훅이 이 단계를 막았습니다: {reason}"
         try:
-            return fn(**args)
+            obs = fn(**args)
+            failed = False
         except ToolError as e:
-            obs = f"오류: {e}"
+            obs, failed = f"오류: {e}", True
         except TypeError as e:
-            obs = f"오류: 잘못된 인자 ({e})"
+            obs, failed = f"오류: 잘못된 인자 ({e})", True
         except Exception as e:
-            obs = f"오류: {type(e).__name__}: {e}"
-        self.on_tool(f"⚠ {name} 실패", obs)
+            obs, failed = f"오류: {type(e).__name__}: {e}", True
+        if failed:
+            self.on_tool(f"⚠ {name} 실패", obs)
+        if hooks is not None:
+            feedback = hooks.post(name, args, obs)
+            if feedback:
+                self.on_tool(f"🪝 훅 피드백({name})", feedback)
+                cls = type(obs) if isinstance(obs, str) and type(obs) is not str else str
+                obs = cls(str(obs) + "\n\n[사용자 훅 피드백 — 반영하세요]\n" + feedback)
         return obs
 
     # ---- 단계 구현 ----

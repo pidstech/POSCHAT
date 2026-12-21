@@ -25,6 +25,7 @@ def _app_dir():
 
 APP_DIR = _app_dir()
 THREADS_DIR = APP_DIR / "threads"
+SESSIONS_DIR = APP_DIR / "sessions"   # 2.9: 대화마다 따로 쓰는 작업 폴더(에이전트 모드)
 USER_SKILLS_DIR = APP_DIR / "skills"
 CONFIG_PATH = APP_DIR / "config.json"
 MEMORY_PATH = APP_DIR / "memory.md"
@@ -161,7 +162,9 @@ def make_message(role, content, **extra):
 
 def new_thread():
     now = time.time()
-    thread = {"id": uuid.uuid4().hex, "title": "새 대화", "created": now, "updated": now, "messages": []}
+    # 2.9: 새 대화는 대화 전용 폴더에서 일한다(workspace_mode "session"). "folder"면 thread["workspace"] 폴더
+    thread = {"id": uuid.uuid4().hex, "title": "새 대화", "created": now, "updated": now, "messages": [],
+              "workspace_mode": "session"}
     save_thread(thread)
     return thread
 
@@ -197,6 +200,41 @@ def delete_thread(thread_id):
         for a in m.get("attachments") or []:
             delete_attachment(a.get("id"))
     (THREADS_DIR / f"{thread_id}.json").unlink(missing_ok=True)
+    remove_session_dir(thread_id)
+
+
+def _session_path(thread_id):
+    tid = str(thread_id or "")
+    if not tid or not all(c.isalnum() or c in "-_" for c in tid):
+        raise ValueError("대화 ID가 잘못되었습니다.")
+    return SESSIONS_DIR / tid
+
+
+def session_dir(thread_id, create=True):
+    """2.9: 대화 전용 작업 폴더(앱 데이터 폴더/sessions/<대화 ID>)."""
+    p = _session_path(thread_id)
+    if create:
+        p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def remove_session_dir(thread_id):
+    import shutil
+
+    try:
+        p = _session_path(thread_id)
+    except ValueError:
+        return
+    if p.is_dir() and p.resolve().parent == SESSIONS_DIR.resolve():
+        shutil.rmtree(p, ignore_errors=True)
+
+
+def is_session_dir(path):
+    try:
+        p = Path(str(path)).resolve()
+    except (OSError, ValueError):
+        return False
+    return p.parent == SESSIONS_DIR.resolve()
 
 
 # ---- 메모리: 모든 대화에 공통으로 들어가는 기억 (memory.md) ----
@@ -231,9 +269,12 @@ _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
 def _write_text(path, text):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")   # 2.9: 하위 에이전트가 동시에 써도 겹치지 않게
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _memory_id(text):

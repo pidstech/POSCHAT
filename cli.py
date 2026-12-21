@@ -59,7 +59,7 @@ HELP_TEXT = """명령
   /init                 작업 폴더를 살펴 INIT.md 만들기
   /memory               메모리(memory.md) 보기
   /mcp                  MCP 서버 목록
-  /status               모델·모드·작업 폴더·세션·권한 규칙
+  /status               모델·모드·작업 폴더·세션·권한 규칙·샌드박스·훅
   /resume [번호|ID]     지난 세션 목록 / 이어 하기
   /compact [지시]       지난 대화를 요약해 문맥을 줄이기
   /diff                 작업 폴더의 git 변경(diff) 보기
@@ -284,7 +284,7 @@ class Session(ConfigMixin, AdaptiveApi):
     """CLI 한 번 실행 동안의 상태: 설정, 작업 폴더, 모드, 모델, 대화 기록, '이번 세션 동안 허용'."""
 
     def __init__(self, config, workspace=None, chat_only=False, mode="ask", model=None, printer=None, asker=None,
-                 rules=None, store=None, max_steps=0, save=True):
+                 rules=None, store=None, max_steps=0, save=True, hooks=None, sandbox=None):
         self._config = config
         self._lock = threading.RLock()
         self.workspace = Path(workspace).resolve() if workspace else Path.cwd()
@@ -309,6 +309,12 @@ class Session(ConfigMixin, AdaptiveApi):
         self.created = time.time()
         self.max_steps = int(max_steps or 0)
         self.save_sessions = bool(save)
+        # 2.9
+        import hooks as hooks_mod
+        import sandbox as sandbox_mod
+
+        self.hooks = hooks_mod.Hooks(hooks or {}, self.workspace, self.sid, note=lambda t: self.printer.note(t, "33"))
+        self.sandbox = sandbox if sandbox in sandbox_mod.MODES else sandbox_mod.mode_of(config)
 
     # -- 세션 저장·이어 하기 (2.8) --
 
@@ -514,10 +520,36 @@ class Session(ConfigMixin, AdaptiveApi):
                     pass
 
     def _work(self, task, forced, attached):
+        """2.9: UserPromptSubmit 훅(막기·맥락 더하기), Stop 훅(피드백이면 한 번 더 일하기)."""
+        self.hooks.session_id = self.sid
+        if self.hooks:
+            reason, extra = self.hooks.prompt(task)
+            if reason:
+                self.printer.note(f"훅이 요청을 막았습니다: {reason}", "33")
+                return f"(사용자 훅이 요청을 막았습니다: {reason})"
+            if extra:
+                task = f"{task}\n\n[훅이 더한 맥락]\n{extra}"
+        answer = self._work_once(self.history, task, forced, attached)
+        history = list(self.history)
+        for _ in range(__import__("hooks").STOP_ROUNDS):
+            if not self.hooks or self._cancel.is_set():
+                break
+            feedback = self.hooks.stop(answer)
+            if not feedback:
+                break
+            self.printer.tool("🪝 Stop 훅 피드백 — 이어서 고칩니다", feedback)
+            history = history + [storage.make_message("user", task), storage.make_message("assistant", answer)]
+            task = f"[사용자 훅(Stop)이 작업을 마치기 전에 확인을 요청했습니다]\n{feedback}\n\n위 문제를 고치고 다시 답하세요."
+            forced, attached = None, ()
+            answer = self._work_once(history, task, forced, attached)
+        return answer
+
+    def _work_once(self, history, task, forced, attached):
         if self.chat_only:
             agent = Agent(workspace=None, agent_mode=False, max_steps=self.max_steps or int(self._config.get("max_steps", 25)),
                           mcp=None, on_delta=self.printer.answer_delta, **self._agent_kwargs("chat"))
-            return agent.run(self.history, task, forced, attached)
+            agent.hooks = self.hooks if self.hooks else None
+            return agent.run(history, task, forced, attached)
 
         from code_agent import CodeAgent
 
@@ -530,8 +562,14 @@ class Session(ConfigMixin, AdaptiveApi):
             on_delta=None, browser=None, paper=None, review=None,
             runner=self.runner(), on_plan=None, mode=self.mode,
             project_note="터미널(POSCHAT CLI)에서 일합니다. 사용자는 답을 터미널에서 읽습니다.",
+            sandbox=self.sandbox, make_engine=self._sub_engine,
             **self._agent_kwargs("code_agent"))
-        return agent.run(self.history, task, forced, attached)
+        agent.hooks = self.hooks if self.hooks else None
+        return agent.run(history, task, forced, attached)
+
+    def _sub_engine(self):
+        """2.9: 하위 에이전트마다 새 엔진(호출 상태를 나눠 쓰지 않게)."""
+        return self._make_engine(self.thread, self._api_key(), lambda: self._cancel.is_set(), area="code_agent")
 
     # -- 문맥 줄이기·변경 보기 (2.8) --
 
@@ -676,6 +714,11 @@ def handle_command(session, text):
                + ("" if session.save_sessions else " · 저장 안 함"), "0")
         rules = session.rules.describe()
         p.note("권한 규칙: " + (", ".join(rules) if rules else "없음"), "0")
+        import sandbox as sandbox_mod
+
+        p.note("샌드박스: " + sandbox_mod.describe({"code": {"sandbox": session.sandbox}}), "0")
+        hooks_on = [f"{ev} {len(items)}개" for ev, items in session.hooks.config.items() if items]
+        p.note("훅: " + (", ".join(hooks_on) if hooks_on else "없음"), "0")
     elif cmd in ("resume", "sessions"):
         if rest:
             data = session.store.find(rest, str(session.workspace))
@@ -864,6 +907,8 @@ def build_parser():
                         help="묻지 않고 허용할 승인(여러 번): run:<명령 패턴>, edit:<경로 패턴>, web:<주소 패턴>. 예: --allow 'run:pytest*'")
     parser.add_argument("--deny", action="append", default=[], metavar="규칙", help="묻지 않고 거부할 승인(여러 번, allow보다 앞섬)")
     parser.add_argument("--max-steps", type=int, default=0, help="에이전트 단계 수 상한(기본: 앱 설정)")
+    parser.add_argument("--sandbox", choices=("auto", "off", "strict"), default=None,
+                        help="명령 샌드박스(2.9): auto(있으면 씀, 기본), off, strict(네트워크 늘 차단)")
     parser.add_argument("-v", "--verbose", action="store_true", help="도구 단계의 자세한 내용(diff·출력)을 모두 보이기")
     parser.add_argument("--no-color", action="store_true", help="색 쓰지 않기")
     parser.add_argument("--version", action="version", version=f"POSCHAT {APP_VERSION}")
@@ -900,17 +945,19 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
     def ask_trust(allow):
         if not asker.available():
             return False
-        printer.note("이 폴더의 .poschat/settings.json이 묻지 않고 허용할 규칙을 정해 두었습니다:\n  " + "\n  ".join(allow), "33")
+        printer.note("이 폴더의 .poschat/settings.json이 묻지 않고 허용할 규칙·실행할 훅을 정해 두었습니다:\n  " + "\n  ".join(allow), "33")
         line = asker.ask(printer.paint("  이 프로젝트 설정을 믿고 쓸까요? (파일이 바뀌면 다시 묻습니다) [y/N] > ", "33"))
         return (line or "").strip().lower() in ("y", "yes", "예", "ㅛ")
 
     try:
         rules = cli_support.load_rules(workspace, args.allow, args.deny, ask_trust, printer.note)
+        hook_config = cli_support.load_hooks(workspace, ask_trust, printer.note)
     except ValueError as e:
         printer.error(e)
         return EXIT_USAGE
     session = Session(config, workspace, chat_only=args.chat, mode=args.mode, model=args.model,
-                      printer=printer, asker=asker, rules=rules, max_steps=args.max_steps, save=not args.no_session)
+                      printer=printer, asker=asker, rules=rules, max_steps=args.max_steps, save=not args.no_session,
+                      hooks=hook_config, sandbox=args.sandbox)
     if args.model and not session.model_ok(args.model):
         printer.error(f"고를 수 없는 모델입니다: {args.model}. 대화형에서 /model로 목록을 볼 수 있습니다.")
         return EXIT_USAGE
