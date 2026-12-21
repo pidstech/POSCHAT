@@ -33,6 +33,7 @@ POSCHAT은 PIDS Tech. 팀이 만들고 관리하는 비공식 프로젝트입니
 | 업데이트 서버(PIDS Tech.가 운영) | 일반적인 HTTP 정보(IP 주소·시각·`POSCHAT` 이름표). 앱 버전·사용자 정보는 보내지 않습니다 | 새 버전 확인(설정에서 끌 수 있음)과 설치 파일 받기. Microsoft Store판은 확인만 하고 내려받지 않습니다 |
 | GitHub(`raw.githubusercontent.com`), 받지 못하면 업데이트 서버 | 일반적인 HTTP 정보(IP 주소·시각·`POSCHAT` 이름표) | 하루에 한 번 모델 목록(공개 저장소의 `models.json`) 받기(설정 → 업데이트에서 끌 수 있음). 받기만 하고 아무것도 보내지 않습니다 |
 | Hugging Face(`huggingface.co`) | 일반적인 HTTP 정보 | PO노트의 음성 인식 모델을 처음 받을 때. 음성은 이 기기 안에서만 처리합니다 |
+| 사용자가 키를 넣어 둔 Anthropic·OpenAI의 웹 검색 기능 | 에이전트·채팅이 찾는 검색어(대화 내용은 보내지 않음) | 2.9.2: 키 없는 웹 검색(DuckDuckGo)이 막혔을 때만. 그 키의 사용량으로 청구됩니다(Claude는 검색 1회 약 $0.01) |
 | arXiv·Semantic Scholar·Crossref·OpenAlex | 사용자가 찾는 논문 검색어·식별자 | 논문 열기·찾기를 쓸 때 |
 | 사용자가 연 웹사이트 | 일반적인 웹 브라우징 정보 | 앱 안의 브라우저로 사이트를 열 때 |
 | 대화에 쓰는 AI 서비스(POSTECH GenAI·Anthropic·OpenAI) | 주 모니터의 화면 이미지(줄인 것) | '컴퓨터 조작'(2.5, Windows, 기본 꺼짐)을 켜고 보낸 작업의 각 단계. 앱은 이미지를 저장하지 않습니다. 로컬 모델로 조작하면(2.6) 이 PC 밖으로 보내지 않습니다 |

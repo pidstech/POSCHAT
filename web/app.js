@@ -728,19 +728,40 @@ function renderMessages() {
         : "에이전트를 켜면 이 대화 전용 폴더에서 파일을 만들고 다룹니다";
     box.append(h("div", { class: "empty" }, h("h1", {}, "무엇을 도와드릴까요?"), h("p", {}, sub), sug));
   } else {
-    for (const m of msgs) box.append(messageNode(m));
+    for (const m of msgs) placeMessage(box, m, null);
   }
   if (S.busy && S.busyThread === S.currentId) box.append(typingNode());
   scrollToBottom(true);
 }
 
+/* 2.9.2: 답을 준비하는 동안의 도구 단계는 이어지는 것끼리 접힌 묶음 하나('작업 과정 · N단계')로 보인다. 누르면 펼쳐진다 */
+function toolGroupLabel(group) {
+  const steps = group.querySelectorAll(":scope > .msg.tool");
+  const last = steps.length ? steps[steps.length - 1].querySelector(".t-sum")?.textContent || "" : "";
+  group.querySelector(".tg-sum").textContent = `작업 과정 · ${steps.length}단계` + (last ? ` — ${last.slice(0, 80)}` : "");
+}
+
+function placeMessage(box, msg, before) {
+  const node = messageNode(msg);
+  if (msg.role === "tool") {
+    const prev = before ? before.previousElementSibling : box.lastElementChild;
+    let group = prev && prev.classList.contains("tool-group") ? prev : null;
+    if (!group) {
+      group = h("details", { class: "tool-group" },
+        h("summary", { html: ICONS.chev }, h("span", { class: "tg-sum" })));
+      before ? box.insertBefore(group, before) : box.append(group);
+    }
+    group.append(node);
+    toolGroupLabel(group);
+    return;
+  }
+  before ? box.insertBefore(node, before) : box.append(node);
+}
+
 function appendMessage(msg) {
   const box = $("#messages");
   if (box.querySelector(".empty")) box.innerHTML = "";
-  const typing = $("#typing");
-  const node = messageNode(msg);
-  if (typing) box.insertBefore(node, typing);
-  else box.append(node);
+  placeMessage(box, msg, $("#typing"));
   scrollToBottom();
 }
 
@@ -1966,7 +1987,7 @@ Claude Sonnet 5.5 기준으로 1크레딧은 입력 약 250토큰, 출력 약 75
   ["에이전트의 인터넷 조사 (1.18.1)", `
 에이전트(채팅의 에이전트 모드, 코드의 **작업** 탭)는 인터넷에서 직접 찾아 읽습니다. "TetraMem 창업자들의 논문을 전수조사해 줘"처럼 맡기면 계획 → 웹 검색 → 페이지·논문 읽기 → 빠진 것 다시 찾기 → 출처와 함께 정리(많으면 작업 폴더에 Markdown·CSV)까지 스스로 합니다.
 
-- **web_search**: 웹 검색(설정에 Firecrawl 키가 있으면 Firecrawl, 없으면 DuckDuckGo, 안 되면 위키백과).
+- **web_search**: 웹 검색(Firecrawl 키가 있으면 Firecrawl, 없으면 DuckDuckGo. DuckDuckGo가 막으면 설정에 넣어 둔 본인 Claude·OpenAI 키의 공식 웹 검색, 그다음 위키백과).
 - **web_fetch**: 웹페이지·PDF 주소의 글을 읽습니다. 긴 글은 필요한 부분만, 이어서 읽기도 합니다.
 - **paper_search**: 주제로 arXiv·Semantic Scholar·Crossref·OpenAlex를 찾고, **저자 이름**을 주면 그 저자의 논문을 최신순으로 모두(최대 200편) 가져옵니다.
 - **web_download**: PDF 같은 파일을 작업 폴더에 받습니다(수정 자동·전체 자동이면 묻지 않음, 덮어쓰지 않음).
