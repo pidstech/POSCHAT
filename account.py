@@ -53,10 +53,18 @@ def _request(method, name, body=None, token=None):
     return r.status_code, data
 
 
+def _app_version():
+    try:
+        from version import APP_VERSION
+        return APP_VERSION
+    except Exception:
+        return ""
+
+
 def _save(config, session):
     _secret().set(TOKEN_KEY, session["token"])
     config["account"] = {"email": session.get("email", ""), "features": list(session.get("features") or []),
-                         "checked": time.time()}
+                         "checked": time.time(), "app": _app_version()}
     storage.save_config(config)
 
 
@@ -212,7 +220,8 @@ def refresh(config, force=False):
             config.pop("account", None)
             storage.save_config(config)
         return status(config)
-    if not force and time.time() - float(acc.get("checked") or 0) < RECHECK_SECONDS:
+    # 앱을 업데이트한 뒤 처음 켜면 바로 다시 받는다(새 버전의 베타 기능이 6시간 기다리지 않고 보이게)
+    if not force and acc.get("app") == _app_version() and time.time() - float(acc.get("checked") or 0) < RECHECK_SECONDS:
         return status(config)
     with _lock:
         try:
@@ -222,7 +231,7 @@ def refresh(config, force=False):
                 _forget(config)
             return status(config)
         config["account"] = {"email": data.get("email", acc.get("email", "")),
-                             "features": list(data.get("features") or []), "checked": time.time()}
+                             "features": list(data.get("features") or []), "checked": time.time(), "app": _app_version()}
         storage.save_config(config)
     return status(config)
 
@@ -261,3 +270,38 @@ def set_reasoning(config, effort=None, fast=None):
     config["beta"] = beta
     storage.save_config(config)
     return status(config)
+
+
+# ---- 2.9.4 공용 작업 공간(회원 베타): 서버 호출만. 방 키·메시지 처리는 rooms.py ----
+
+def my_public():
+    import e2e
+    return e2e.public_of(_private())
+
+
+def private_key():
+    return _private()
+
+
+def lookup_public(email):
+    _, found = _request("POST", "lookup", {"email": str(email).strip()}, _token())
+    return found["email"], found["public"]
+
+
+def rooms_list():
+    return _request("GET", "rooms", token=_token())[1].get("rooms") or []
+
+
+def rooms_feed(after, serve=()):
+    """after 뒤의 방 메시지. serve: 이 기기에서 에이전트를 돌리는 내 방(호스트 연결됨 표시는 이 방들만)."""
+    query = f"rooms/feed?after={int(after)}"
+    serve = [r for r in serve if isinstance(r, str) and r.replace("-", "").replace("_", "").isalnum()][:20]
+    if serve:
+        query += "&serve=" + ",".join(serve)
+    return _request("GET", query, token=_token())[1]
+
+
+def room_call(room_id, action, body=None):
+    if action == "create":
+        return _request("POST", "rooms/create", body or {}, _token())[1]
+    return _request("POST", f"rooms/{room_id}/{action}", body or {}, _token())[1]

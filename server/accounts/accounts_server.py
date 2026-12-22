@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 PREFIX = "/api/account/"
 MAX_BODY = 4096
@@ -36,8 +37,8 @@ EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,185}\.[A-Za-z]{2,24}$")
 PW_MIN, PW_MAX = 10, 200
 LOCK_AFTER, LOCK_SECONDS = 10, 15 * 60
 LIMITS = {"signup": (5, 3600), "login": (20, 15 * 60), "delete": (10, 15 * 60),
-          "lookup": (120, 3600), "send": (60, 3600)}
-FEATURES = ["reasoning", "share", "agents"]   # 지금 회원에게 열린 베타 기능(2.9.3: 대화 공유·에이전트 우편)
+          "lookup": (120, 3600), "send": (60, 3600), "room_post": (600, 3600), "room_admin": (120, 3600)}
+FEATURES = ["reasoning", "share", "agents", "rooms"]   # 회원 베타(2.9.3 대화 공유·에이전트 우편, 2.9.4 공용 작업 공간)
 # 2.9.3 우편함(대화 공유·에이전트 우편). 서버는 암호문만 보관한다(종단간 암호화: 받는 사람 기기에서만 풀린다).
 MAX_MAIL_BODY = 4 * 1024 * 1024   # 암호문(base64) 한 통
 MAIL_DAYS = 30
@@ -45,6 +46,16 @@ INBOX_MAX, INBOX_MAX_BYTES = 200, 64 * 1024 * 1024
 MAIL_KINDS = ("share", "agent")
 KEY_RE = re.compile(r"^[A-Za-z0-9+/=_-]{16,400}$")
 MAIL_ID_RE = re.compile(r"^inbox/(\d{1,12})(/delete)?$")
+# 2.9.4 공용 작업 공간(여러 회원이 호스트의 에이전트 하나를 함께 쓰는 방). 메시지는 방 키로 종단간 암호화된 글만 보관한다
+ROOM_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/(invite|remove|leave|close|meta|post)$")
+ROOM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,32}$")
+ROOM_KINDS = ("user", "agent", "system")
+ROOM_MAX_BODY = 256 * 1024
+ROOM_MAX_MEMBERS = 20
+ROOM_MAX_HOSTED = 20
+ROOM_MAX_MSGS = 2000
+ROOM_DAYS = 30
+ROOM_ONLINE_SECONDS = 40
 GENERIC_LOGIN = "이메일 또는 비밀번호가 올바르지 않습니다."
 
 
@@ -134,6 +145,19 @@ class Store:
                 from_email TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, size INTEGER NOT NULL,
                 created INTEGER NOT NULL, expires INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS mail_to ON mail(to_user);
+            CREATE TABLE IF NOT EXISTS rooms(
+                id TEXT PRIMARY KEY, host INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                meta TEXT NOT NULL, created INTEGER NOT NULL, host_seen INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS room_members(
+                room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                wrapped TEXT NOT NULL, joined INTEGER NOT NULL, PRIMARY KEY(room, user_id));
+            CREATE INDEX IF NOT EXISTS room_members_user ON room_members(user_id);
+            CREATE TABLE IF NOT EXISTS room_msgs(
+                id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                sender_email TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, size INTEGER NOT NULL,
+                created INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS room_msgs_room ON room_msgs(room, id);
         """)
         try:
             os.chmod(path, 0o600)
@@ -374,6 +398,170 @@ def _mail_methods(cls):
 _mail_methods(Accounts)
 
 
+# ---- 2.9.4 공용 작업 공간(방). 서버는 방 키로 잠긴 글과 각 회원의 공개키로 잠긴 방 키만 다룬다 ----
+
+def _sealed_field(body, name, limit):
+    value = body.get(name)
+    if not isinstance(value, str) or not (16 <= len(value) <= limit):
+        raise ApiError(400, "잘못된 요청입니다.")
+    return value
+
+
+def _room_methods(cls):
+    def _room(self, user, room_id, host_only=False):
+        rows = self.store.q("SELECT r.id, r.host, r.host_seen FROM rooms r JOIN room_members m ON m.room=r.id "
+                            "WHERE r.id=? AND m.user_id=?", (room_id, user["id"]))
+        if not rows:
+            raise ApiError(404, "공용 작업 공간을 찾지 못했습니다.")
+        if host_only and rows[0]["host"] != user["id"]:
+            raise ApiError(403, "호스트만 할 수 있습니다.")
+        return rows[0]
+
+    def room_create(self, token, body):
+        user = self.authed(token)
+        self.limits.hit("room_admin", f"u{user['id']}")
+        meta, wrapped = _sealed_field(body, "meta", 4096), _sealed_field(body, "wrapped", 2048)
+        room_id = body.get("id")       # 앱이 정한 무작위 id(방 키로 잠글 때 함께 묶는다)
+        if not isinstance(room_id, str) or not ROOM_ID_RE.match(room_id):
+            raise ApiError(400, "잘못된 요청입니다.")
+        now = int(self.now())
+
+        def run(con):
+            if con.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
+                raise ApiError(409, "이미 있는 공간입니다.")
+            n = con.execute("SELECT COUNT(*) FROM rooms WHERE host=?", (user["id"],)).fetchone()[0]
+            if n >= ROOM_MAX_HOSTED:
+                raise ApiError(409, f"공용 작업 공간은 {ROOM_MAX_HOSTED}개까지 열 수 있습니다.")
+            con.execute("INSERT INTO rooms(id, host, meta, created, host_seen) VALUES(?,?,?,?,?)",
+                        (room_id, user["id"], meta, now, now))
+            con.execute("INSERT INTO room_members(room, user_id, wrapped, joined) VALUES(?,?,?,?)",
+                        (room_id, user["id"], wrapped, now))
+        self.store.tx(run)
+        log("room_create", user["id"])
+        return 200, {"id": room_id}
+
+    def room_invite(self, token, room_id, body):
+        user = self.authed(token)
+        self.limits.hit("room_admin", f"u{user['id']}")
+        self._room(user, room_id, host_only=True)
+        wrapped = _sealed_field(body, "wrapped", 2048)
+        try:
+            email = normalize_email(body.get("email"))
+        except ApiError:
+            raise ApiError(404, "초대할 회원을 찾지 못했습니다.")
+
+        def run(con):
+            target = con.execute("SELECT u.id FROM users u JOIN keys k ON k.user_id=u.id WHERE u.email=?", (email,)).fetchone()
+            if not target:
+                raise ApiError(404, "초대할 회원을 찾지 못했습니다(회원이 아니거나 우편 암호 키가 없습니다).")
+            n = con.execute("SELECT COUNT(*) FROM room_members WHERE room=?", (room_id,)).fetchone()[0]
+            if n >= ROOM_MAX_MEMBERS:
+                raise ApiError(409, f"한 공간에는 {ROOM_MAX_MEMBERS}명까지 들어올 수 있습니다.")
+            con.execute("INSERT INTO room_members(room, user_id, wrapped, joined) VALUES(?,?,?,?) "
+                        "ON CONFLICT(room, user_id) DO UPDATE SET wrapped=excluded.wrapped",
+                        (room_id, target["id"], wrapped, int(self.now())))
+        self.store.tx(run)
+        log("room_invite", user["id"])
+        return 200, {"ok": True, "email": email}
+
+    def room_remove(self, token, room_id, body):
+        user = self.authed(token)
+        room = self._room(user, room_id, host_only=True)
+        try:
+            email = normalize_email(body.get("email"))
+        except ApiError:
+            raise ApiError(404, "없는 참가자입니다.")
+        rows = self.store.q("SELECT id FROM users WHERE email=?", (email,))
+        if not rows or rows[0]["id"] == room["host"]:
+            raise ApiError(400, "호스트는 내보낼 수 없습니다." if rows else "없는 참가자입니다.")
+        self.store.q("DELETE FROM room_members WHERE room=? AND user_id=?", (room_id, rows[0]["id"]))
+        return 200, {"ok": True}
+
+    def room_leave(self, token, room_id):
+        user = self.authed(token)
+        room = self._room(user, room_id)
+        if room["host"] == user["id"]:
+            raise ApiError(400, "호스트는 나갈 수 없습니다. 공간을 닫으세요.")
+        self.store.q("DELETE FROM room_members WHERE room=? AND user_id=?", (room_id, user["id"]))
+        return 200, {"ok": True}
+
+    def room_close(self, token, room_id):
+        user = self.authed(token)
+        self._room(user, room_id, host_only=True)
+        self.store.q("DELETE FROM rooms WHERE id=?", (room_id,))
+        log("room_close", user["id"])
+        return 200, {"ok": True}
+
+    def room_meta(self, token, room_id, body):
+        user = self.authed(token)
+        self._room(user, room_id, host_only=True)
+        self.store.q("UPDATE rooms SET meta=? WHERE id=?", (_sealed_field(body, "meta", 4096), room_id))
+        return 200, {"ok": True}
+
+    def room_post(self, token, room_id, body):
+        user = self.authed(token)
+        self.limits.hit("room_post", f"u{user['id']}")
+        room = self._room(user, room_id)
+        kind = body.get("kind")
+        if kind not in ROOM_KINDS:
+            raise ApiError(400, "잘못된 메시지입니다.")
+        if kind != "user" and room["host"] != user["id"]:
+            raise ApiError(403, "에이전트 답은 호스트만 보낼 수 있습니다.")
+        data = _sealed_field(body, "body", ROOM_MAX_BODY)
+        now = int(self.now())
+
+        def run(con):
+            cur = con.execute("INSERT INTO room_msgs(room, sender_email, kind, body, size, created) VALUES(?,?,?,?,?,?)",
+                              (room_id, user["email"], kind, data, len(data), now))
+            # 방마다 최근 ROOM_MAX_MSGS개만, ROOM_DAYS일까지
+            con.execute("DELETE FROM room_msgs WHERE room=? AND id NOT IN (SELECT id FROM room_msgs WHERE room=? "
+                        "ORDER BY id DESC LIMIT ?)", (room_id, room_id, ROOM_MAX_MSGS))
+            con.execute("DELETE FROM room_msgs WHERE created < ?", (now - ROOM_DAYS * 86400,))
+            return cur.lastrowid
+        return 200, {"id": self.store.tx(run)}
+
+    def rooms_list(self, token):
+        user = self.authed(token)
+        now = int(self.now())
+        rows = self.store.q("SELECT r.id, r.meta, r.created, r.host_seen, h.email AS host_email, m.wrapped "
+                            "FROM rooms r JOIN room_members m ON m.room=r.id AND m.user_id=? JOIN users h ON h.id=r.host "
+                            "ORDER BY r.created", (user["id"],))
+        out = []
+        for r in rows:
+            members = [x["email"] for x in self.store.q(
+                "SELECT u.email FROM room_members m JOIN users u ON u.id=m.user_id WHERE m.room=? ORDER BY m.joined", (r["id"],))]
+            out.append({"id": r["id"], "meta": r["meta"], "host": r["host_email"], "wrapped": r["wrapped"],
+                        "role": "host" if r["host_email"] == user["email"] else "member", "members": members,
+                        "host_online": now - r["host_seen"] < ROOM_ONLINE_SECONDS, "created": r["created"]})
+        return 200, {"rooms": out}
+
+    def rooms_feed(self, token, after, serve=()):
+        """내가 들어 있는 모든 방의 새 메시지(id 순, 한 번에 200개). serve: 호스트가 이 기기에서 에이전트를 돌리는 방 —
+        그 방들만 '호스트 연결됨'을 갱신한다(같은 계정의 보기만 하는 기기는 연결로 치지 않는다)."""
+        user = self.authed(token)
+        now = int(self.now())
+        serve = [r for r in serve if ROOM_ID_RE.match(r)][:ROOM_MAX_HOSTED]
+        if serve:
+            self.store.q(f"UPDATE rooms SET host_seen=? WHERE host=? AND id IN ({','.join('?' * len(serve))})",
+                         (now, user["id"], *serve))
+        msgs = self.store.q("SELECT x.id, x.room, x.sender_email, x.kind, x.body, x.created FROM room_msgs x "
+                            "JOIN room_members m ON m.room=x.room AND m.user_id=? WHERE x.id > ? ORDER BY x.id LIMIT 200",
+                            (user["id"], after))
+        rooms = self.store.q("SELECT r.id, r.host_seen FROM rooms r JOIN room_members m ON m.room=r.id AND m.user_id=?",
+                             (user["id"],))
+        return 200, {"msgs": [{"id": r["id"], "room": r["room"], "from": r["sender_email"], "kind": r["kind"],
+                               "body": r["body"], "created": r["created"]} for r in msgs],
+                     "rooms": {r["id"]: {"host_online": now - r["host_seen"] < ROOM_ONLINE_SECONDS} for r in rooms}}
+
+    for f in (_room, room_create, room_invite, room_remove, room_leave, room_close, room_meta, room_post, rooms_list,
+              rooms_feed):
+        setattr(cls, f.__name__, f)
+    return cls
+
+
+_room_methods(Accounts)
+
+
 def log(event, user_id):
     print(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {event} user={user_id}", flush=True)
 
@@ -422,7 +610,7 @@ def make_handler(accounts):
             return data
 
         def _route(self, method):
-            path = self.path.split("?")[0]
+            path, _, query = self.path.partition("?")
             if not path.startswith(PREFIX):
                 raise ApiError(404, "없는 주소입니다.")
             name = path[len(PREFIX):]
@@ -432,6 +620,27 @@ def make_handler(accounts):
                 return accounts.my_keys(self._token())
             if method == "GET" and name == "inbox":
                 return accounts.inbox(self._token())
+            if method == "GET" and name == "rooms":
+                return accounts.rooms_list(self._token())
+            if method == "GET" and name == "rooms/feed":
+                params = parse_qs(query)
+                try:
+                    after = int((params.get("after") or ["0"])[0])
+                except ValueError:
+                    after = 0
+                serve = (params.get("serve") or [""])[0][:1000].split(",")
+                return accounts.rooms_feed(self._token(), max(0, min(after, 2 ** 62)), serve)
+            if method == "POST" and name == "rooms/create":
+                return accounts.room_create(self._token(), self._body())
+            r = ROOM_RE.match(name)
+            if r and method == "POST":
+                room_id, action = r.group(1), r.group(2)
+                if action == "post":
+                    accounts.authed(self._token())          # 큰 본문은 로그인을 확인한 뒤에만 읽는다
+                    return accounts.room_post(self._token(), room_id, self._body(ROOM_MAX_BODY + 1024))
+                if action in ("leave", "close"):
+                    return getattr(accounts, "room_" + action)(self._token(), room_id)
+                return getattr(accounts, "room_" + action)(self._token(), room_id, self._body())
             m = MAIL_ID_RE.match(name)
             if m and method == "GET" and not m.group(2):
                 return accounts.mail_get(self._token(), int(m.group(1)))

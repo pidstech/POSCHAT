@@ -413,6 +413,14 @@ function renderThreadModel() {
   const picker = $("#thread-model-picker");
   if (!select || !picker) return;
   const mode = S.config.api_mode || "chat_completions";
+  // 2.9.4 공용 작업 공간: 참가자는 호스트의 에이전트를 쓰므로 모델·추론·에이전트 토글이 없다(호스트는 모델만)
+  const room = S.thread && S.thread.room;
+  $("#topbar").classList.toggle("in-room", !!room);
+  $("#topbar").classList.toggle("room-member", !!room && room.role !== "host");
+  document.body.classList.toggle("in-room", !!room);
+  $("#input").placeholder = room ? (room.closed ? "닫힌 공용 작업 공간입니다" : "공용 작업 공간에 메시지 보내기")
+    : "무엇이든 물어보세요";
+  if (window.roomFocus) roomFocus();
   picker.hidden = !S.thread || mode === "a1";
   if (picker.hidden) return renderThreadEffort();
   const models = modeModels();
@@ -469,6 +477,7 @@ function memberChanged(st) {
   S.member = st.signed_in ? st : null;
   renderThreadEffort();
   if (window.mailMemberChanged) mailMemberChanged(S.member);
+  if (window.roomsMemberChanged) roomsMemberChanged(S.member);
 }
 
 async function refreshMember(force = false) {
@@ -554,9 +563,13 @@ function feedbackButton(msg, rating) {
 }
 
 function messageNode(msg) {
+  // 2.9.4 공용 작업 공간: 다른 사람의 메시지에는 보낸 사람, 방 알림은 가운데 작은 글
+  if (msg.role === "room") return h("div", { class: "msg room-note" }, msg.content);
+  const fromOther = msg.room_from && !(S.member && S.member.email === msg.room_from);
   if (msg.role === "user") {
     const files = msg.attachments && msg.attachments.length ? attachmentList(msg.attachments) : null;
-    return h("div", { class: "msg user" + (files ? " has-files" : "") },
+    return h("div", { class: "msg user" + (files ? " has-files" : "") + (fromOther ? " from-other" : "") },
+      fromOther ? h("div", { class: "room-from" }, msg.room_from) : null,
       files,
       msg.content ? h("div", { class: "bubble" }, msg.content) : null);
   }
@@ -566,6 +579,7 @@ function messageNode(msg) {
     return h("div", { class: "msg assistant" },
       h("div", { class: "avatar" }, "P"),
       h("div", { class: "body" },
+        fromOther ? h("div", { class: "room-from" }, `${msg.room_from}의 에이전트`) : null,
         window.renderWithArtifacts ? renderWithArtifacts(msg.content) : renderMarkdown(msg.content),   // 2.7 아티팩트 카드
         route,
         h("div", { class: "msg-actions" },
@@ -780,7 +794,7 @@ function renderMessages() {
         : "에이전트를 켜면 이 대화 전용 폴더에서 파일을 만들고 다룹니다";
     box.append(h("div", { class: "empty" }, h("h1", {}, "무엇을 도와드릴까요?"), h("p", {}, sub), sug));
   } else {
-    const banner = window.mailBanner ? mailBanner() : null;   // 2.9.3 공유받은 대화·에이전트 요청 대화
+    const banner = (window.roomBanner && roomBanner()) || (window.mailBanner ? mailBanner() : null);   // 2.9.3·2.9.4 띠
     if (banner) box.append(banner);
     for (const m of msgs) placeMessage(box, m, null);
   }
@@ -868,7 +882,9 @@ function autoresize() {
 
 function updateSend() {
   const btn = $("#btn-send");
-  if (S.busy) {
+  // 2.9.4 공용 작업 공간: 호스트의 에이전트가 답하는 중에도 글을 쓰면 보내기(다음 차례에 함께 답한다), 비어 있으면 중지
+  const roomTyping = S.thread && S.thread.room && $("#input").value.trim();
+  if (S.busy && !roomTyping) {
     btn.innerHTML = ICONS.stop;
     btn.title = "중지";
     btn.disabled = false;
@@ -944,7 +960,7 @@ function renderDesktopToggle(available) {
 }
 
 async function send() {
-  if (S.busy) {
+  if (S.busy && !(S.thread && S.thread.room && $("#input").value.trim())) {
     await api().stop(S.currentId);
     toast("이 대화를 멈추는 중입니다");
     return;
@@ -983,6 +999,33 @@ async function send() {
   }
   hideSlash();
   const sentId = S.currentId;
+  if (S.thread && S.thread.room) {   // 2.9.4 공용 작업 공간: 방으로 보낸다(글만)
+    if (!text) return toast("공용 작업 공간에는 글만 보냅니다");
+    if (S.roomSending) return;       // 두 번 눌러 같은 글이 두 번 가지 않게
+    if (ready.length) toast("공용 작업 공간에는 글만 보냅니다(첨부 파일은 빠집니다)");
+    S.roomSending = true;
+    let r;
+    try {
+      r = await api().room_post(sentId, text);
+    } catch (e) {
+      r = { ok: false, error: "보내지 못했습니다. 연결을 확인하세요" };
+    } finally {
+      S.roomSending = false;
+    }
+    if (!r.ok) {
+      if (S.currentId === sentId) openThread(sentId, false);   // 닫힌 공간이면 띠를 바로 바꾼다
+      return toast(r.error || "보내지 못했습니다");
+    }
+    input.value = "";
+    autoresize();
+    if (S.currentId === sentId && S.thread && !S.thread.messages.some((m) => m.id === r.message.id)) {
+      S.thread.messages.push(r.message);
+      appendMessage(r.message);
+      scrollToBottom(true);
+    }
+    updateSend();
+    return;
+  }
   const desktop = !!(S.desktopAvailable && $("#desktop-toggle").checked);
   const res = await api().send(sentId, text, $("#agent-toggle").checked, ready.map((a) => a.id), desktop);
   if (!res.ok) {
@@ -1082,6 +1125,9 @@ window.onBackendEvent = (ev) => {
     if (st && ev.thread_id === S.currentId) st.textContent = ev.text;
   } else if (ev.type === "confirm") {
     showConfirm(ev);
+  } else if (ev.type === "confirm_expired") {   // 2.9.4 공용 작업 공간: 10분 동안 답이 없어 거절된 승인 창은 닫는다
+    S.confirmQueue = S.confirmQueue.filter((c) => c.id !== ev.id);
+    if (S.confirmActive && S.confirmActive.id === ev.id) S.confirmActive.modal.close();
   } else if (ev.type === "po") {
     if (window.poEvent) poEvent(ev);
     if (window.voicePoEvent) voicePoEvent(ev);

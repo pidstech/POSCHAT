@@ -1,4 +1,4 @@
-# POSCHAT 회원 서버 (2.9.1, 2.9.3 우편함)
+# POSCHAT 회원 서버 (2.9.1, 2.9.3 우편함, 2.9.4 공용 작업 공간)
 
 고급 베타 기능을 여는 선택 회원. `pidstech.com` 서버에서 돕니다.
 
@@ -18,6 +18,15 @@ API: `POST signup|login {email,password}` → `{token,email,features,expires}`, 
 nginx: POST 허용 map에 `keys|lookup|send|inbox/[0-9]+/delete`를 더하고, 우편함 주소(`= keys|lookup|send|inbox`, `^~ /api/account/inbox/`)는
 따로 `zone=poschat_mail`(IP당 분당 120회, burst 40)로 받는다. 가입·로그인·탈퇴는 그대로 분당 30회. 2026-12-22 배포(백업 `pids-tls.conf.bak-20261222-1159`).
 
+2.9.4 공용 작업 공간(모두 Bearer). 서버는 중계만 한다 — 공간 이름(meta)·메시지는 공간 키로 잠근 암호문, 공간 키는 참가자마다 공개키로 봉인(wrapped):
+`GET rooms` → 내 공간 목록(meta·내 wrapped·역할·참가자 이메일·호스트 연결), `GET rooms/feed?after=<id>&serve=<id,…>` → 새 메시지 200개씩
+(serve: 호스트가 그 기기에서 에이전트를 돌리는 공간 — 그 공간만 '호스트 연결됨'을 갱신, 40초),
+`POST rooms/create {id,meta,wrapped}`(id는 앱이 정한 16~32자), `POST rooms/<id>/invite {email,wrapped}`·`remove {email}`·`close`·`meta {meta}`(호스트만),
+`POST rooms/<id>/leave`(참가자), `POST rooms/<id>/post {kind: user|agent|system, body}`(agent·system은 호스트만, 암호문 256KB까지).
+상한: 공간당 20명, 호스트당 20개, 공간당 최근 2000개·30일, 글 시간당 600회, 관리 시간당 120회. 호스트가 탈퇴하면 공간째 지운다(ON DELETE CASCADE).
+nginx: POST 허용 map에 `rooms/create|rooms/[A-Za-z0-9_-]+/(invite|remove|leave|close|meta|post)`를 더하고,
+`location ^~ /api/account/rooms`는 `zone=poschat_room`(IP당 분당 600회, burst 100 — 화면에 연 공간은 3초마다 받으므로 학교 NAT 뒤 여러 명), 본문 300KB.
+
 배포·갱신:
 
 ```bash
@@ -35,4 +44,4 @@ sudo /usr/bin/python3 -I -c "import sqlite3; s=sqlite3.connect('file:/opt/poscha
 
 DB를 직접 고칠 때는 `sudo -u poschat-acct`로 연다(root로 열면 -wal·-shm 파일이 root 소유가 되어 서비스가 쓰지 못할 수 있다).
 로그(`journalctl -u poschat-accounts`)에는 이벤트 종류와 사용자 번호만 남습니다(이메일·비밀번호·토큰 없음).
-베타 기능 목록은 `FEATURES`(지금 `["reasoning", "share", "agents"]`)로 모든 회원에게 같게 엽니다.
+베타 기능 목록은 `FEATURES`(지금 `["reasoning", "share", "agents", "rooms"]`)로 모든 회원에게 같게 엽니다.

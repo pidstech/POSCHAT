@@ -228,6 +228,9 @@ def _installed_package_licenses():
     return sorted(items, key=lambda x: x["name"].lower())
 
 
+ROOM_CONFIRM_SECONDS = 600   # 2.9.4 공용 작업 공간: 호스트 승인을 기다리는 최대 시간
+
+
 class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, LabApi, AdaptiveApi, VoiceApi, ConfigMixin):
     """JS에서 호출하는 API. 밑줄로 시작하는 이름은 JS에 노출되지 않는다. '연결·도구' 창의 API는 WorkspaceApi,
     브라우저는 BrowserApi(1.13), 논문은 PaperApi(1.14), 코드 편집기는 CodeApi(1.15),
@@ -261,6 +264,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         self._browser_owner = None  # 화면 하나를 여러 에이전트가 동시에 조작하지 않게 한다
         self._desktop_owner = None  # 2.5: 컴퓨터 조작도 한 번에 한 대화만
         self._chat_runs = {}  # 대화별 실행·취소·이번 실행 허용
+        self._rooms_hub = None   # 2.9.4 공용 작업 공간(rooms.RoomHub) — 회원이 처음 쓸 때 만든다
         self._run_id = 0
         self._cancel = threading.Event()
         self._pending = {}            # confirm id -> [Event, decision]
@@ -360,7 +364,11 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             msg = storage.make_message(role, content, **extra)
             thread["messages"].append(msg)
             storage.save_thread(thread)
+            room = thread.get("room") or {}
         self._push({"type": "message", "thread_id": thread_id, "message": msg})
+        # 2.9.4: 호스트로 연 공용 작업 공간이면 에이전트의 답(오류는 알림만)을 참가자에게 보낸다
+        if room.get("role") == "host" and role in ("assistant", "error") and self._rooms_hub is not None:
+            threading.Thread(target=self._rooms_hub.on_host_answer, args=(thread_id, msg), daemon=True).start()
         return msg
 
     # ---- 2.9: 대화마다 작업 폴더 ----
@@ -691,6 +699,96 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             return {"ok": True}
         except account.AccountError as e:
             return {"ok": False, "error": str(e)}
+
+    # ---- 2.9.4 회원 베타: 에이전트 공용 작업 공간 ----
+
+    def _rooms(self):
+        import rooms
+        if self._rooms_hub is None:
+            self._rooms_hub = rooms.RoomHub(self)
+        return self._rooms_hub
+
+    def _room_call(self, fn):
+        import account
+        import e2e
+        import rooms
+        try:
+            return {"ok": True, **(fn() or {})}
+        except (account.AccountError, rooms.RoomError, e2e.E2EError) as e:
+            return {"ok": False, "error": str(e)}
+
+    def rooms_start(self):
+        """회원 베타에 공용 작업 공간이 열려 있으면 뒤에서 동기화를 시작한다(화면이 회원 상태를 받으면 부른다)."""
+        hub = self._rooms()
+        if not hub.enabled():
+            return {"ok": False, "rooms": []}
+        hub.start()
+        return {"ok": True, "rooms": hub.status()}
+
+    def rooms_status(self):
+        hub = self._rooms()
+        if not hub.enabled():
+            return {"ok": False, "rooms": []}
+        hub.start()
+        return self._room_call(lambda: (hub.refresh_rooms(), {"rooms": hub.status()})[1])
+
+    def room_create(self, title, emails=""):
+        hub = self._rooms()
+
+        def go():
+            rid, thread_id, errors = hub.create(title, emails)
+            hub.start()
+            return {"room": rid, "thread_id": thread_id, "errors": errors}
+        return self._room_call(go)
+
+    def room_invite(self, room_id, emails):
+        hub = self._rooms()
+        return self._room_call(lambda: {"errors": hub.invite(str(room_id), emails), "rooms": hub.status()})
+
+    def room_action(self, room_id, action, email=""):
+        """remove(호스트가 내보내기)·leave(참가자가 나가기)·close(호스트가 닫기)."""
+        hub = self._rooms()
+        return self._room_call(lambda: (hub.action(str(room_id), str(action), str(email or "")), {"rooms": hub.status()})[1])
+
+    def room_post(self, thread_id, text):
+        hub = self._rooms()
+        return self._room_call(lambda: {"message": hub.post(thread_id, text)})
+
+    def room_focus(self, thread_id=""):
+        """화면에 연 대화가 방이면 빠르게(3초) 동기화한다."""
+        thread = storage.load_thread(thread_id) if thread_id else None
+        hub = self._rooms()
+        hub.active = ((thread or {}).get("room") or {}).get("id", "")
+        if hub.active:
+            hub.wake()
+        return {"ok": True}
+
+    def _room_run(self, thread_id, task, exclude_ids, room):
+        """호스트: 방에 온 메시지(이미 대화에 넣음)로 에이전트를 돌린다. {"ok"} / {"retry"} / {"error"}."""
+        api_key = self._api_key()
+        thread = storage.load_thread(thread_id)
+        if thread is None:
+            return {"ok": False, "error": "대화를 찾지 못했습니다."}
+        if not room.get("runs_here"):
+            return {"ok": False, "error": "이 기기에서 돌리는 공간이 아닙니다."}
+        if not api_key and self._api_needed(self._config, thread.get("model")):
+            return {"ok": False, "error": "호스트의 API 키가 없습니다."}
+        if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
+            return {"ok": False, "error": "호스트의 Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 '자동'이나 로컬 모델로)."}
+        workspace = str(storage.session_dir(thread_id))
+        with self._lock:
+            if thread_id in self._chat_runs:
+                return {"ok": False, "retry": True}
+            thread = storage.load_thread(thread_id)
+            history = [m for m in thread["messages"] if m.get("id") not in exclude_ids]
+            self._busy = True
+            self._run_id += 1
+            run_id = self._run_id
+            self._chat_runs[thread_id] = {"id": run_id, "cancel": threading.Event(), "allow": set()}
+        self._push({"type": "room_run", "thread_id": thread_id})
+        threading.Thread(target=self._work, daemon=True,
+                         args=(run_id, thread_id, history, task, True, None, api_key, workspace, (), None, False)).start()
+        return {"ok": True}
 
     def _agent_mail_sender(self, thread_id, thread):
         """2.9.3: 에이전트의 agent_mail 도구. 회원이고 우편 키가 있을 때만."""
@@ -1691,6 +1789,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         attachment_ids = [str(a) for a in attachment_ids or []]
         if not text and not attachment_ids:
             return {"ok": False, "error": "메시지가 비어 있습니다."}
+        if (storage.load_thread(thread_id) or {}).get("room"):   # 2.9.4 공용 작업 공간: 방으로 보낸다
+            return self.room_post(thread_id, text)
         workspace = self._workspace()
         if not text.startswith("/init"):   # 2.9: 에이전트는 대화마다 정한 폴더에서 일한다(/init은 사이드바의 작업 폴더)
             loaded = storage.load_thread(thread_id)
@@ -1776,6 +1876,11 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                     self._chat_runs.pop(thread_id)
                 self._busy = bool(self._chat_runs)
             self._push({"type": "done", "thread_id": thread_id, "workspace": self._workspace_info()})
+            if self._rooms_hub is not None:   # 2.9.4: 방에 답을 기다리는 메시지가 남았으면 바로 이어서
+                try:
+                    self._rooms_hub.run_finished(thread_id)
+                except Exception:
+                    pass
 
     def _chat_work(self, run_id, thread_id, history, task, agent_mode, forced, api_key, workspace, attached=(), command=None,
                    desktop=False):
@@ -1810,6 +1915,11 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                     storage.save_thread(thread)
 
         thread = storage.load_thread(thread_id) or {}
+        # 2.9.4 공용 작업 공간(호스트): 참가자의 메시지로 돈다. 방 전용 폴더만, 호스트의 기억·다른 대화·커넥터·
+        # 브라우저·컴퓨터 조작·에이전트 우편은 쓰지 않고, 승인은 설정과 관계없이 묻는다
+        room = thread.get("room") if (thread.get("room") or {}).get("role") == "host" else None
+        if room:
+            desktop = False
         # 1.17: 대화의 모델이 '자동'·로컬이면 Adaptive 엔진이 단계마다 고른다(라우팅 표시는 route 이벤트로 화면에)
         engine = self._make_engine(thread, api_key, lambda: not alive(),
                                    on_event=lambda ev: alive() and self._push({"type": "route", "thread_id": thread_id, **ev}),
@@ -1817,7 +1927,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         block_tools = engine is not None and adaptive_engine.local_only(self._config) and \
             adaptive_engine.settings(self._config)["local_only_tools"] == "block"
         with self._lock:
-            browser = self._browser_for_agent() if self._browser_owner is None else None
+            browser = self._browser_for_agent() if self._browser_owner is None and not room else None
             if browser is not None:
                 self._browser_owner = run
             desktop_agent_ = None
@@ -1834,18 +1944,19 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             on_tool=on_tool,
             # 2.9: 대화 전용 폴더(앱 데이터 폴더 안, 사용자 파일 없음)의 파일 수정은 묻지 않는다
             confirm=lambda kind, title, detail: (kind == "edit" and storage.is_session_dir(workspace or "")) or
-            self._confirm(thread_id, kind, title, detail, alive, run["allow"]),
+            self._confirm(thread_id, kind, title, detail, alive, run["allow"], strict=bool(room)),
             cancelled=lambda: not alive(),
             thread_id=thread_id,
-            share_threads=bool(self._config.get("share_threads", True)),
-            mcp=(lambda: manager.ensure(self._config, workspace, on_status)) if agent_mode and workspace and not block_tools else None,
+            share_threads=bool(self._config.get("share_threads", True)) and not room,
+            mcp=(lambda: manager.ensure(self._config, workspace, on_status)) if agent_mode and workspace and not block_tools
+            and not room else None,
             api_settings=self._thread_api_settings(thread),
             on_delta=on_delta,
             ai_memory_state=thread.get("ai_memory"),
             on_ai_memory_state=save_ai_memory_state,
             policy=connectors.Policy(dict(self._config)),
             browser=browser,
-            paper=self._paper_for_agent(),
+            paper=None if room else self._paper_for_agent(),
             # 1.15: Code 화면이 열려 있으면 파일 수정은 승인 창 대신 Code 화면의 변경 검토(덩어리별)로
             review=lambda *a: self._code_review_edit(thread_id, alive, workspace, *a, session_allow=run["allow"]),
             # 1.16 브라우저 에이전트: 진행 상황은 브라우저 막대와 채팅에, 일시정지는 브라우저 막대의 버튼
@@ -1856,7 +1967,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             # 1.18.1: 웹 검색·읽기·논문 찾기(기능 끄기 또는 Local Only의 외부 도구 막기면 없음)
             web=connectors.feature_enabled(self._config, "web") and not block_tools,
             desktop=desktop_agent_,
-            agent_mail=self._agent_mail_sender(thread_id, thread) if agent_mode and not block_tools else None,
+            agent_mail=self._agent_mail_sender(thread_id, thread) if agent_mode and not block_tools and not room else None,
+            shared_room=room,
         )
         started, outcome = time.monotonic(), "done"
         try:
@@ -1880,6 +1992,9 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                 self._add(thread_id, "assistant", answer, model=model or agent.api_settings.model, **extra)
             else:
                 outcome = "cancelled"
+                if room and self._rooms_hub is not None:
+                    threading.Thread(target=self._rooms_hub.notice, daemon=True,
+                                     args=(thread_id, "호스트가 이번 답을 멈췄습니다.")).start()
         except ApiError as e:
             outcome = "error"
             if alive():
@@ -1934,12 +2049,15 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                                           coords=coords,
                                           edge=desktop_agent.LOCAL_EDGE if local_model else desktop_agent.MAX_EDGE)
 
-    def _confirm(self, thread_id, kind, title, detail, alive, session_allow=None):
+    def _confirm(self, thread_id, kind, title, detail, alive, session_allow=None, strict=False):
         """kind: edit(파일 수정)·run(명령·외부 도구)·write(커넥터 쓰기)는 설정으로 자동 허용할 수 있고,
         send(전송)·destructive(삭제)·exec(코드 실행)·site(브라우저 에이전트의 사이트 승인)는 설정과 관계없이 매번 묻는다."""
         session_allow = self._session_allow if session_allow is None else session_allow
         always_ask = kind in connectors.ALWAYS_ASK
-        if app_core.auto_allowed(self._config, kind, session_allow):
+        if strict:   # 2.9.4 공용 작업 공간: 설정의 자동 허용은 쓰지 않는다(이번 실행 동안 허용만)
+            if not always_ask and kind in session_allow:
+                return True
+        elif app_core.auto_allowed(self._config, kind, session_allow):
             return True
         if not alive():
             return False
@@ -1948,8 +2066,16 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         self._pending[cid] = entry
         self._push({"type": "confirm", "id": cid, "thread_id": thread_id, "kind": kind, "title": title, "detail": detail,
                     "allow_session": not always_ask})
+        if strict and self._rooms_hub is not None:   # 참가자에게는 무엇을 하려는지(내용)는 빼고 기다린다는 것만
+            threading.Thread(target=self._rooms_hub.notice, daemon=True,
+                             args=(thread_id, "호스트의 승인을 기다리는 중입니다. 호스트가 자리에 없으면 10분 뒤 거절됩니다.")).start()
+        deadline = time.time() + ROOM_CONFIRM_SECONDS if strict else None
         while not entry[0].wait(0.1):
             if not alive():
+                break
+            if deadline and time.time() > deadline:   # 방에서는 하염없이 묶이지 않게: 거절하고 창을 닫는다
+                self._push({"type": "confirm_expired", "id": cid, "thread_id": thread_id})
+                self._add(thread_id, "tool", f"⏱ 승인 요청에 {ROOM_CONFIRM_SECONDS // 60}분 동안 답이 없어 거절했습니다: {title}")
                 break
         self._pending.pop(cid, None)
         if entry[1] == "always":

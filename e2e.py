@@ -120,6 +120,42 @@ def open_sealed(text, private_b64):
         raise E2EError("받은 우편을 열지 못했습니다(이 기기의 암호 키로 잠긴 것이 아닙니다).") from e
 
 
+# ---- 2.9.4 공용 작업 공간: 방 키(32바이트)로 메시지를 잠근다. 방 키는 참가자마다 그 사람의 공개키로 봉인(seal)해 서버에 둔다 ----
+
+def new_room_key():
+    return _b64(os.urandom(32))
+
+
+def room_seal(obj, key_b64, room_id):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    plain = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    if len(plain) > MAX_PLAIN:
+        raise E2EError("보낼 내용이 너무 큽니다.")
+    nonce = os.urandom(12)
+    ct = AESGCM(_unb64(key_b64)).encrypt(nonce, zlib.compress(plain, 6), b"poschat-room-v1:" + str(room_id).encode())
+    return json.dumps({"v": 1, "n": _b64(nonce), "ct": _b64(ct)})
+
+
+def room_open(text, key_b64, room_id):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    try:
+        env = json.loads(text)
+        if env.get("v") != 1:
+            raise E2EError("알 수 없는 암호 형식입니다.")
+        plain = AESGCM(_unb64(key_b64)).decrypt(_unb64(env["n"]), _unb64(env["ct"]),
+                                               b"poschat-room-v1:" + str(room_id).encode())
+        d = zlib.decompressobj()
+        data = d.decompress(plain, MAX_PLAIN)
+        if d.unconsumed_tail:
+            raise E2EError("받은 내용이 너무 큽니다.")
+        return json.loads(data.decode("utf-8"))
+    except (InvalidTag, KeyError, ValueError, TypeError, zlib.error) as e:
+        raise E2EError("공용 작업 공간의 메시지를 열지 못했습니다.") from e
+
+
 def selfcheck():
     """설치본 점검(main.selftest): X25519·HKDF·AES-GCM이 묶였는지 봉인하고 열어 본다(비밀번호 잠금은 빼고)."""
     try:
@@ -129,6 +165,8 @@ def selfcheck():
         priv = X25519PrivateKey.generate()
         raw = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
         ok = open_sealed(seal({"t": "ok"}, public_of(_b64(raw))), _b64(raw)) == {"t": "ok"}
+        key = new_room_key()      # 2.9.4 공용 작업 공간
+        ok = ok and room_open(room_seal({"t": "방"}, key, "selfcheck-room-id"), key, "selfcheck-room-id") == {"t": "방"}
         return "OK" if ok else "FAIL roundtrip"
     except Exception as e:
         return f"FAIL {type(e).__name__}: {e}"
