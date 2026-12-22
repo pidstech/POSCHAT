@@ -366,9 +366,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             storage.save_thread(thread)
             room = thread.get("room") or {}
         self._push({"type": "message", "thread_id": thread_id, "message": msg})
-        # 2.9.4: 호스트로 연 공용 작업 공간이면 에이전트의 답(오류는 알림만)을 참가자에게 보낸다
-        if room.get("role") == "host" and role in ("assistant", "error") and self._rooms_hub is not None:
-            threading.Thread(target=self._rooms_hub.on_host_answer, args=(thread_id, msg), daemon=True).start()
+        # 2.9.4·2.9.5: 공용 작업 공간에서 이 기기의 에이전트가 답하면(오류는 알림만) 모든 참가자에게 보낸다
+        if room and not room.get("closed") and role in ("assistant", "error") and self._rooms_hub is not None:
+            before = self._rooms_hub.take_snapshot(thread_id)   # 다음 실행이 덮어쓰기 전에(결과 파일 고르기)
+            threading.Thread(target=self._rooms_hub.on_host_answer, args=(thread_id, msg, before), daemon=True).start()
         return msg
 
     # ---- 2.9: 대화마다 작업 폴더 ----
@@ -716,6 +717,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             return {"ok": True, **(fn() or {})}
         except (account.AccountError, rooms.RoomError, e2e.E2EError) as e:
             return {"ok": False, "error": str(e)}
+        except OSError as e:
+            return {"ok": False, "error": f"파일을 다루지 못했습니다: {type(e).__name__}"}
 
     def rooms_start(self):
         """회원 베타에 공용 작업 공간이 열려 있으면 뒤에서 동기화를 시작한다(화면이 회원 상태를 받으면 부른다)."""
@@ -750,9 +753,26 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         hub = self._rooms()
         return self._room_call(lambda: (hub.action(str(room_id), str(action), str(email or "")), {"rooms": hub.status()})[1])
 
-    def room_post(self, thread_id, text):
+    def room_post(self, thread_id, text, attachment_ids=None):
+        # 2.9.5: 내 메시지는 내 에이전트가 내 API 키로 답한다 — 키가 없으면 보내기 전에 알린다
+        thread = storage.load_thread(thread_id) or {}
+        if not self._api_key() and self._api_needed(self._config, thread.get("model")):
+            return {"ok": False, "need_key": True, "error": "공용 작업 공간에서는 내 메시지에 내 에이전트(내 API 키)가 답합니다. "
+                                                            + self._missing_key_error()}
+        if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
+            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 부르지 않습니다. 대화 위의 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
         hub = self._rooms()
-        return self._room_call(lambda: {"message": hub.post(thread_id, text)})
+        return self._room_call(lambda: {"message": hub.post(thread_id, text, attachment_ids or [])})
+
+    def room_open_folder(self, thread_id):
+        """2.9.5: 공간 폴더를 연다(호스트: 에이전트가 일하는 폴더, 참가자: 받은 파일이 모이는 이 기기의 사본)."""
+        hub = self._rooms()
+
+        def go():
+            folder = hub.open_folder(thread_id)
+            open_path(str(folder))
+            return {"path": str(folder)}
+        return self._room_call(go)
 
     def room_focus(self, thread_id=""):
         """화면에 연 대화가 방이면 빠르게(3초) 동기화한다."""
@@ -763,18 +783,16 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             hub.wake()
         return {"ok": True}
 
-    def _room_run(self, thread_id, task, exclude_ids, room):
-        """호스트: 방에 온 메시지(이미 대화에 넣음)로 에이전트를 돌린다. {"ok"} / {"retry"} / {"error"}."""
+    def _room_run(self, thread_id, task, exclude_ids, room, attached=()):
+        """내가 공간에 보낸 메시지(이미 대화에 넣음)로 내 에이전트를 돌린다(2.9.5: 내 API 키). {"ok"} / {"retry"} / {"error"}."""
         api_key = self._api_key()
         thread = storage.load_thread(thread_id)
         if thread is None:
             return {"ok": False, "error": "대화를 찾지 못했습니다."}
-        if not room.get("runs_here"):
-            return {"ok": False, "error": "이 기기에서 돌리는 공간이 아닙니다."}
         if not api_key and self._api_needed(self._config, thread.get("model")):
-            return {"ok": False, "error": "호스트의 API 키가 없습니다."}
+            return {"ok": False, "error": "API 키가 없습니다(설정에서 넣으세요)."}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
-            return {"ok": False, "error": "호스트의 Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 '자동'이나 로컬 모델로)."}
+            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 '자동'이나 로컬 모델로)."}
         workspace = str(storage.session_dir(thread_id))
         with self._lock:
             if thread_id in self._chat_runs:
@@ -787,7 +805,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             self._chat_runs[thread_id] = {"id": run_id, "cancel": threading.Event(), "allow": set()}
         self._push({"type": "room_run", "thread_id": thread_id})
         threading.Thread(target=self._work, daemon=True,
-                         args=(run_id, thread_id, history, task, True, None, api_key, workspace, (), None, False)).start()
+                         args=(run_id, thread_id, history, task, True, None, api_key, workspace, list(attached), None, False)).start()
         return {"ok": True}
 
     def _agent_mail_sender(self, thread_id, thread):
@@ -1789,8 +1807,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         attachment_ids = [str(a) for a in attachment_ids or []]
         if not text and not attachment_ids:
             return {"ok": False, "error": "메시지가 비어 있습니다."}
-        if (storage.load_thread(thread_id) or {}).get("room"):   # 2.9.4 공용 작업 공간: 방으로 보낸다
-            return self.room_post(thread_id, text)
+        if (storage.load_thread(thread_id) or {}).get("room"):   # 2.9.4 공용 작업 공간: 방으로 보낸다(2.9.5 파일 포함)
+            return self.room_post(thread_id, text, attachment_ids)
         workspace = self._workspace()
         if not text.startswith("/init"):   # 2.9: 에이전트는 대화마다 정한 폴더에서 일한다(/init은 사이드바의 작업 폴더)
             loaded = storage.load_thread(thread_id)
@@ -1915,9 +1933,9 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                     storage.save_thread(thread)
 
         thread = storage.load_thread(thread_id) or {}
-        # 2.9.4 공용 작업 공간(호스트): 참가자의 메시지로 돈다. 방 전용 폴더만, 호스트의 기억·다른 대화·커넥터·
-        # 브라우저·컴퓨터 조작·에이전트 우편은 쓰지 않고, 승인은 설정과 관계없이 묻는다
-        room = thread.get("room") if (thread.get("room") or {}).get("role") == "host" else None
+        # 2.9.4·2.9.5 공용 작업 공간: 내 메시지로 내 에이전트가 돈다. 답과 결과 파일이 모두에게 보이므로 공간 전용 폴더만,
+        # 내 기억·다른 대화·커넥터·브라우저·컴퓨터 조작·에이전트 우편은 쓰지 않고, 승인은 설정과 관계없이 묻는다
+        room = dict(thread["room"], me=(self._config.get("account") or {}).get("email", "")) if thread.get("room") else None
         if room:
             desktop = False
         # 1.17: 대화의 모델이 '자동'·로컬이면 Adaptive 엔진이 단계마다 고른다(라우팅 표시는 route 이벤트로 화면에)
@@ -1993,8 +2011,9 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             else:
                 outcome = "cancelled"
                 if room and self._rooms_hub is not None:
+                    me = (self._config.get("account") or {}).get("email", "")
                     threading.Thread(target=self._rooms_hub.notice, daemon=True,
-                                     args=(thread_id, "호스트가 이번 답을 멈췄습니다.")).start()
+                                     args=(thread_id, f"{me}이(가) 에이전트의 이번 답을 멈췄습니다.")).start()
         except ApiError as e:
             outcome = "error"
             if alive():
@@ -2066,9 +2085,6 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         self._pending[cid] = entry
         self._push({"type": "confirm", "id": cid, "thread_id": thread_id, "kind": kind, "title": title, "detail": detail,
                     "allow_session": not always_ask})
-        if strict and self._rooms_hub is not None:   # 참가자에게는 무엇을 하려는지(내용)는 빼고 기다린다는 것만
-            threading.Thread(target=self._rooms_hub.notice, daemon=True,
-                             args=(thread_id, "호스트의 승인을 기다리는 중입니다. 호스트가 자리에 없으면 10분 뒤 거절됩니다.")).start()
         deadline = time.time() + ROOM_CONFIRM_SECONDS if strict else None
         while not entry[0].wait(0.1):
             if not alive():

@@ -17,6 +17,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,10 +74,11 @@ class RoomServerTests(unittest.TestCase):
         self.assertEqual(e.exception.status, 404)
         self.acc.room_post(b, rid, {"kind": "user", "body": SEALED})
         with self.assertRaises(acc.ApiError) as e:
-            self.acc.room_post(b, rid, {"kind": "agent", "body": SEALED})                # 에이전트 답은 호스트만
-        self.assertEqual(e.exception.status, 403)
+            self.acc.room_post(c, rid, {"kind": "agent", "body": SEALED})                # 밖의 사람은 에이전트 답도 못 씀
+        self.assertEqual(e.exception.status, 404)
+        self.acc.room_post(b, rid, {"kind": "agent", "body": SEALED})                    # 2.9.5: 참가자도 자기 에이전트 답을 쓴다
         self.acc.room_post(a, rid, {"kind": "agent", "body": SEALED})
-        self.assertEqual([m["kind"] for m in self.acc.rooms_feed(b, 0)[1]["msgs"]], ["user", "agent"])
+        self.assertEqual([m["kind"] for m in self.acc.rooms_feed(b, 0)[1]["msgs"]], ["user", "agent", "agent"])
         self.assertEqual(self.acc.rooms_feed(c, 0)[1]["msgs"], [])
         rooms = self.acc.rooms_list(b)[1]["rooms"]
         self.assertEqual((rooms[0]["role"], rooms[0]["host"], rooms[0]["members"]), ("member", "a@example.com",
@@ -130,6 +132,43 @@ class RoomServerTests(unittest.TestCase):
         self.assertEqual(self.acc.rooms_list(b)[1]["rooms"], [])
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_msgs")[0]["n"], 0)
 
+    def test_room_files_are_held_briefly(self):
+        a, b, c = self.member("a@example.com"), self.member("b@example.com"), self.member("c@example.com")
+        rid = self.room(a)
+        self.acc.room_invite(a, rid, {"email": "b@example.com", "wrapped": SEALED})
+        fid = self.acc.room_file_put(b, rid, {"body": "f" * 1000})[1]["id"]
+        with self.assertRaises(acc.ApiError) as e:
+            self.acc.room_file_get(c, rid, fid)                       # 밖의 사람은 못 받는다
+        self.assertEqual(e.exception.status, 404)
+        with self.assertRaises(acc.ApiError):
+            self.acc.room_file_put(c, rid, {"body": "f" * 1000})
+        self.assertEqual(self.acc.room_file_get(a, rid, fid)[1]["body"], "f" * 1000)   # 호스트가 받으면 모두 받음 → 지움
+        with self.assertRaises(acc.ApiError) as e:
+            self.acc.room_file_get(b, rid, fid)
+        self.assertEqual(e.exception.status, 404)
+        with self.assertRaises(acc.ApiError) as e:
+            self.acc.room_file_put(b, rid, {"body": "x" * (acc.ROOM_FILE_MAX + 1)})
+        self.assertEqual(e.exception.status, 400)
+        with patch.object(acc, "ROOM_FILE_ROOM_BYTES", 1500):
+            self.acc.room_file_put(b, rid, {"body": "g" * 1000})
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.room_file_put(b, rid, {"body": "h" * 1000})  # 공간마다 받지 않은 파일 합계 상한
+            self.assertEqual(e.exception.status, 413)
+        with patch.object(acc, "ROOM_FILE_TOTAL_BYTES", 1500):
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.room_file_put(a, rid, {"body": "h" * 1000})  # 서버 전체 상한
+            self.assertEqual(e.exception.status, 507)
+        with patch.object(acc.Accounts, "_disk_free", lambda self_: acc.DISK_RESERVE):
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.room_file_put(a, rid, {"body": "h" * 1000})  # 디스크 여유가 모자라면 받지 않는다
+            self.assertEqual(e.exception.status, 507)
+        self.clock[0] += acc.ROOM_FILE_DAYS * 86400 + 1                # 7일이 지나면 지운다
+        self.acc.room_file_put(a, rid, {"body": "n" * 100})
+        self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_files")[0]["n"], 1)
+        self.acc.room_close(a, rid)                                    # 공간을 닫으면 모두 지운다
+        self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_files")[0]["n"], 0)
+        self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_file_seen")[0]["n"], 0)
+
     def test_http_routes(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), acc.make_handler(self.acc))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -163,6 +202,13 @@ class RoomServerTests(unittest.TestCase):
             self.assertEqual(call("rooms/feed?after=99999999999999999999999", token=a)[0], 200)
             self.assertEqual(len(call("rooms", token=b)[1]["rooms"]), 1)
             self.assertEqual(call(f"rooms/{rid}/post", raw=b"x" * 50_000)[0], 401)
+            status, res = call(f"rooms/{rid}/file", {"body": "z" * 2_000_000}, b)       # 파일은 2MB 암호문도
+            self.assertEqual(status, 200, res)
+            status, got = call(f"rooms/{rid}/file/{res['id']}", token=a)
+            self.assertEqual((status, len(got["body"])), (200, 2_000_000))
+            self.assertEqual(call(f"rooms/{rid}/file/{res['id']}", token=b)[0], 404)  # 모두 받아 지웠다
+            self.assertEqual(call(f"rooms/{rid}/file/abc", token=a)[0], 404)
+            self.assertEqual(call(f"rooms/{rid}/file", raw=b"x" * 50_000)[0], 401)
             self.assertEqual(call(f"rooms/{rid}/close", {}, b)[0], 403)
             self.assertEqual(call(f"rooms/{rid}/nope", {}, a)[0], 404)
             self.assertEqual(call(f"rooms/{rid}/close", {}, a)[0], 200)
@@ -186,8 +232,10 @@ class RoomFlowTests(unittest.TestCase):
         self.isolation = isolated_app_dir()
         data_dir = self.isolation.__enter__()
         self.tmp = tempfile.TemporaryDirectory()
+        import main
         self.patches = [patch.dict(acc.SCRYPT, FAST), patch.dict(e2e.SCRYPT, FAST),
-                        patch.object(rooms.RoomHub, "start", lambda self: None)]   # 동기화는 시험이 직접 부른다
+                        patch.object(rooms.RoomHub, "start", lambda self: None),   # 동기화는 시험이 직접 부른다
+                        patch.object(main.Agent, "run", lambda *a, **k: "답했습니다")]   # 실제 API는 부르지 않는다
         for p in self.patches:
             p.start()
         acc._DUMMY = None
@@ -200,6 +248,9 @@ class RoomFlowTests(unittest.TestCase):
         self.bridge.save_settings({"api_key": "test-key"})
 
     def tearDown(self):
+        end = time.time() + 5
+        while self.bridge._chat_runs and time.time() < end:
+            time.sleep(0.05)
         self.base.stop()
         self.server.shutdown()
         self.server.server_close()
@@ -230,7 +281,7 @@ class RoomFlowTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("기다리던 일이 일어나지 않았습니다")
 
-    def test_group_chat_with_the_hosts_agent(self):
+    def test_each_member_runs_their_own_agent(self):
         import agent
         import main
         import storage
@@ -239,7 +290,6 @@ class RoomFlowTests(unittest.TestCase):
         self.auth("logout", "")
         self.auth("signup", "a@example.com")
         storage.save_profile("# 사용자 정보\n- 호스트의 비밀 프로젝트: 블루버드")
-        storage.add_memory("블루버드 서버 비밀번호 위치") if hasattr(storage, "add_memory") else None
         made = self.bridge.room_create("졸업 프로젝트", "b@example.com, nobody@example.com")
         self.assertTrue(made["ok"], made)
         self.assertIn("nobody@example.com", made["errors"][0])
@@ -250,76 +300,79 @@ class RoomFlowTests(unittest.TestCase):
         raw = sqlite3.connect(os.path.join(self.tmp.name, "a.sqlite3"))
         stored = " ".join(r[0] for r in raw.execute("SELECT meta FROM rooms")) + " ".join(
             r[0] for r in raw.execute("SELECT body FROM room_msgs"))
+        raw.close()
         self.assertNotIn("졸업", stored)                    # 서버에는 이름도 암호문으로
 
-        # 참가자 b: 초대받은 공간이 대화로 생기고, 메시지를 보낸다
-        self.auth("logout", "")
-        self.auth("login", "b@example.com")
+        # 참가자 b: 초대받은 공간이 대화로 생기고, 메시지를 보내면 b의 에이전트(b의 API 키)가 답한다
+        self.as_("b@example.com")
+        storage.save_profile("# 사용자 정보\n- b의 비밀: 레드윙")
         hub = self.bridge._rooms()
         hub.sync()
         listed = self.bridge.rooms_status()["rooms"]
         self.assertEqual([(r["title"], r["role"], r["host"]) for r in listed], [("졸업 프로젝트", "member", "a@example.com")])
         member_thread = listed[0]["thread_id"]
-        mt = storage.load_thread(member_thread)
-        self.assertEqual(mt["messages"][0]["role"], "room")
-        self.assertIn("공용 작업 공간 '졸업 프로젝트'을 열었습니다", mt["messages"][0]["content"])
-        r = self.bridge.send(member_thread, "데이터 전처리 계획 세워 줘", True)   # 보내기도 방으로 간다
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(r["message"]["room_from"], "b@example.com")
-        self.assertTrue(self.bridge.room_post(member_thread, "파이썬으로")["ok"])
+        self.assertIn("공용 작업 공간 '졸업 프로젝트'을 열었습니다", storage.load_thread(member_thread)["messages"][0]["content"])
         self.assertTrue(any(e.get("type") == "room_invited" for e in self.events))
-
-        # 호스트 a: 두 메시지를 한 번에 맡아 제한된 에이전트로 답하고, 답을 방에 보낸다
         seen = {}
 
         def fake_run(self_, history, task, forced=None, attached=()):
             self_._prepare_context(task)
             seen.update(agent=self_, task=task, context=list(self_.context_blocks), history=list(history))
             return "1) 결측치 처리 2) 정규화 — pandas로 하면 됩니다."
-        self.auth("logout", "")
-        self.auth("login", "a@example.com")
-        self.bridge._config["permission"] = "auto_all"    # 호스트가 모든 작업 자동 허용이어도 방에서는 묻는다
+        self.bridge._config["permission"] = "auto_all"    # 모든 작업 자동 허용이어도 공간에서는 묻는다
         with patch.object(main.Agent, "run", fake_run):
-            hub.sync()
-            self.wait(lambda: any(m["role"] == "assistant" for m in storage.load_thread(host_thread)["messages"]))
-            self.wait(lambda: host_thread not in self.bridge._chat_runs)
+            r = self.bridge.send(member_thread, "데이터 전처리 계획 세워 줘", True)   # 보내기도 공간으로 간다
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["message"]["room_from"], "b@example.com")
+            self.wait(lambda: self.answered(member_thread) and self.answered(member_thread)[-1].get("room_msg"))
         ag = seen["agent"]
-        self.assertIn("답을 기다리는 메시지 2개", seen["task"])
-        self.assertIn("[b@example.com] 데이터 전처리 계획 세워 줘", seen["task"])
+        self.assertIn("b@example.com의 메시지]\n데이터 전처리 계획 세워 줘", seen["task"])
         self.assertTrue(ag.shared_room)
         self.assertEqual((ag.browser, ag.mcp, ag.agent_mail, ag.paper, ag.desktop, ag.share_threads), (None, None, None, None, None, False))
         self.assertTrue(storage.is_session_dir(str(ag.workspace)))
         self.assertEqual(len(seen["context"]), 1)
-        self.assertIn("[공용 작업 공간]", seen["context"][0])
-        self.assertNotIn("블루버드", " ".join(seen["context"]))
-        self.assertFalse(any("데이터 전처리" in m.get("content", "") for m in seen["history"]))   # 이번 메시지는 task로만
+        self.assertIn("당신은 b@example.com의 에이전트", seen["context"][0])
+        self.assertNotIn("레드윙", " ".join(seen["context"]))
         with self.assertRaises(agent.ToolError):
             ag._tool_recall("비밀")
         with self.assertRaises(agent.ToolError):
             ag._tool_paper_read(paper="p1")
-        self.assertFalse(self.bridge._confirm(host_thread, "run", "명령", "ls ~", lambda: False, set(), strict=True))
-        self.assertTrue(self.bridge._confirm(host_thread, "run", "명령", "ls", lambda: False, set(), strict=False))
-        host_msgs = storage.load_thread(host_thread)["messages"]
-        self.assertEqual([m["role"] for m in host_msgs], ["room", "user", "user", "assistant"])
-        self.assertEqual(host_msgs[1]["room_from"], "b@example.com")
-        self.wait(lambda: storage.load_thread(host_thread)["messages"][-1].get("room_msg"))   # 방에 올라갔다
+        self.assertFalse(self.bridge._confirm(member_thread, "run", "명령", "ls ~", lambda: False, set(), strict=True))
+        self.assertTrue(self.bridge._confirm(member_thread, "run", "명령", "ls", lambda: False, set(), strict=False))
 
-        # 참가자 b: 호스트 에이전트의 답이 보인다
-        self.auth("logout", "")
-        self.auth("login", "b@example.com")
+        # 호스트 a: b의 메시지와 b의 에이전트 답이 보이고, a의 에이전트(a의 크레딧)는 돌지 않는다
+        self.as_("a@example.com")
+        mine = []
+        with patch.object(main.Agent, "run", lambda *a, **k: mine.append(1) or "x"):
+            hub.sync()
+            time.sleep(0.3)
+        self.assertEqual(mine, [])
+        host_msgs = storage.load_thread(host_thread)["messages"]
+        self.assertEqual([(m["role"], m.get("room_from")) for m in host_msgs],
+                         [("room", "a@example.com"), ("user", "b@example.com"), ("assistant", "b@example.com")])
+        self.assertIn("pandas", host_msgs[-1]["content"])
+
+        # a가 이어서 말하면 a의 에이전트가 답하고, 히스토리에 b와 b의 에이전트가 이름과 함께 있다
+        seen.clear()
+        with patch.object(main.Agent, "run", fake_run):
+            self.assertTrue(self.bridge.room_post(host_thread, "좋아, 코드로 짜 줘")["ok"])
+            self.wait(lambda: self.answered(host_thread)[-1].get("room_msg") and not self.answered(host_thread)[-1].get("room_from"))
+        history = seen["agent"]._format_history(seen["history"]) if hasattr(seen["agent"], "_format_history") else ""
+        self.assertIn("당신은 a@example.com의 에이전트", seen["context"][0])
+        self.assertNotIn("블루버드", " ".join(seen["context"]))
+        if history:
+            self.assertIn("b@example.com의 에이전트", str(history))
+        self.as_("b@example.com")
         hub.sync()
-        last = storage.load_thread(member_thread)["messages"][-1]
-        self.assertEqual((last["role"], last["room_from"]), ("assistant", "a@example.com"))
-        self.assertIn("pandas", last["content"])
+        last = self.answered(member_thread)[-1]
+        self.assertEqual(last["room_from"], "a@example.com")
 
         # 호스트가 b를 내보내면 b의 대화는 읽기 전용으로 남는다
-        self.auth("logout", "")
-        self.auth("login", "a@example.com")
+        self.as_("a@example.com")
         hub.sync()
         rid = storage.load_thread(host_thread)["room"]["id"]
         self.assertTrue(self.bridge.room_action(rid, "remove", "b@example.com")["ok"])
-        self.auth("logout", "")
-        self.auth("login", "b@example.com")
+        self.as_("b@example.com")
         hub.sync()
         self.assertTrue(storage.load_thread(member_thread)["room"]["closed"])
         self.assertFalse(self.bridge.room_post(member_thread, "아직 있나요?")["ok"])
@@ -327,11 +380,12 @@ class RoomFlowTests(unittest.TestCase):
     # ---- 오류·경계 상황 ----
 
     def as_(self, email):
+        self.wait(lambda: not self.bridge._chat_runs)     # 에이전트가 일하는 중에 계정을 바꾸지 않는다
         self.auth("logout", "")
         self.auth("login", email)
 
     def make_room(self):
-        """a(호스트)·b(참가자)의 공간. b가 메시지를 하나 보낸 뒤 a로 돌아온다(아직 a는 동기화하지 않음)."""
+        """a(호스트)·b(참가자)의 공간. b가 메시지를 하나 보내 b의 에이전트가 답한 뒤 a로 돌아온다(아직 a는 동기화하지 않음)."""
         self.auth("signup", "b@example.com")
         self.auth("logout", "")
         self.auth("signup", "a@example.com")
@@ -341,7 +395,7 @@ class RoomFlowTests(unittest.TestCase):
         hub = self.bridge._rooms()
         hub.sync()
         member_thread = self.bridge.rooms_status()["rooms"][0]["thread_id"]
-        self.assertTrue(self.bridge.room_post(member_thread, "첫 요청")["ok"])
+        self.run_mine(member_thread, "첫 요청")
         self.as_("a@example.com")
         return made["room"], made["thread_id"], member_thread, hub
 
@@ -349,39 +403,52 @@ class RoomFlowTests(unittest.TestCase):
         import storage
         return [m for m in storage.load_thread(thread_id)["messages"] if m["role"] == "assistant"]
 
-    def run_host(self, hub, thread_id, answer="답했습니다"):
-        """호스트로 동기화하고, 에이전트가 시작되면 끝날 때까지 기다린다. 에이전트가 받은 task 목록을 돌려준다."""
+    def run_mine(self, thread_id, text, answer="답했습니다"):
+        """지금 계정으로 공간에 보내고, 내 에이전트의 답이 공간에 올라갈 때까지 기다린다. 에이전트가 받은 task 목록."""
         import main
         tasks = []
 
         def fake_run(self_, history, task, forced=None, attached=()):
             tasks.append(task)
             return answer
+        before = len(self.answered(thread_id))
         with patch.object(main.Agent, "run", fake_run):
-            hub.sync()
-            time.sleep(0.2)
+            r = self.bridge.room_post(thread_id, text)
+            self.assertTrue(r["ok"], r)
+            self.wait(lambda: len(self.answered(thread_id)) > before and self.answered(thread_id)[-1].get("room_msg"))
             self.wait(lambda: thread_id not in self.bridge._chat_runs)
-            time.sleep(0.2)
         return tasks
 
-    def test_new_device_and_deleted_thread_do_not_reanswer(self):
+    def sync_counting(self, hub):
+        """동기화만 하고, 그 사이 이 기기의 에이전트가 돈 횟수."""
+        import main
+        tasks = []
+        with patch.object(main.Agent, "run", lambda self_, h, task, *a, **k: tasks.append(task) or "x"):
+            hub.sync()
+            time.sleep(0.3)
+            self.wait(lambda: not self.bridge._chat_runs)
+        return tasks
+
+    def test_others_messages_and_new_devices_do_not_run_my_agent(self):
         import json as _json
         import storage
-        rid, host_thread, _, hub = self.make_room()
-        self.assertEqual(len(self.run_host(hub, host_thread)), 1)
-        # 같은 기기에서 이 계정의 상태가 없어졌다(처음 쓰는 것과 같다): 지난 메시지에 다시 답하지 않는다
+        rid, host_thread, member_thread, hub = self.make_room()
+        self.assertEqual(self.sync_counting(hub), [])               # b의 메시지는 b의 에이전트가 답했다
+        self.assertTrue(self.bridge.rooms_status()["rooms"][0]["runs_here"])
+        # 같은 기기에서 이 계정의 상태가 없어졌다(처음 쓰는 것과 같다): 다시 받아도 돌지 않는다
+        self.as_("b@example.com")
         path = storage.APP_DIR / "rooms.json"
         whole = _json.loads(path.read_text(encoding="utf-8"))
         whole["accounts"] = {}
         path.write_text(_json.dumps(whole), encoding="utf-8")
         self.bridge._rooms_hub = None
         hub = self.bridge._rooms()
-        self.assertEqual(self.run_host(hub, host_thread), [])
-        # 방 대화를 이 기기에서 지웠다: 다시 만들어 기록을 받아 오되, 다시 답하지 않는다
+        self.assertEqual(self.sync_counting(hub), [])
+        # 공간 대화를 이 기기에서 지웠다: 다시 만들어 기록을 받아 오되, 다시 답하지 않는다
         tid = hub._load()["threads"][rid]
-        self.bridge.delete_thread(tid) if hasattr(self.bridge, "delete_thread") else storage.delete_thread(tid)
+        storage.delete_thread(tid)
         hub._ticks = 0
-        self.assertEqual(self.run_host(hub, tid), [])
+        self.assertEqual(self.sync_counting(hub), [])
         new_tid = hub._load()["threads"][rid]
         self.assertNotEqual(new_tid, tid)
         msgs = storage.load_thread(new_tid)["messages"]
@@ -390,44 +457,37 @@ class RoomFlowTests(unittest.TestCase):
 
     def test_inflight_messages_survive_app_restart(self):
         rid, host_thread, _, hub = self.make_room()
-        with patch.object(self.bridge, "_room_run", return_value={"ok": True}):   # 시작했는데 답하기 전에 앱이 꺼졌다
-            hub.sync()
+        hub.sync()
+        with patch.object(self.bridge, "_room_run", return_value={"ok": True}) as started:   # 시작했는데 답하기 전에 앱이 꺼졌다
+            self.assertTrue(self.bridge.room_post(host_thread, "남은 일")["ok"])
+            self.wait(lambda: started.called)
         self.assertTrue(hub._load()["inflight"].get(rid))
         self.bridge._rooms_hub = None
         hub = self.bridge._rooms()
-        tasks = self.run_host(hub, host_thread)
-        self.assertEqual(len(tasks), 1)
-        self.assertIn("첫 요청", tasks[0])
+        tasks = self.sync_counting(hub)
+        self.assertEqual(len(tasks), 1, tasks)
+        self.assertIn("남은 일", tasks[0])
         self.assertEqual(hub._load()["inflight"], {})
         self.assertEqual(hub._load()["pending"], {})
 
-    def test_failed_start_tells_the_room_and_host(self):
+    def test_my_key_is_needed_and_failed_start_tells_the_room(self):
         import storage
         rid, host_thread, member_thread, hub = self.make_room()
-        self.bridge.save_settings({"api_key": ""})
+        hub.sync()
         with patch.object(self.bridge, "_api_needed", return_value=True), patch.object(self.bridge, "_api_key", return_value=""):
-            hub.sync()
-        self.assertIn("API 키", storage.load_thread(host_thread)["messages"][-1]["content"])
+            r = self.bridge.room_post(host_thread, "키 없이")
+        self.assertFalse(r["ok"])
+        self.assertTrue(r.get("need_key"))                          # 내 메시지는 내 API 키로: 보내기 전에 알린다
+        self.assertNotIn("키 없이", [m["content"] for m in storage.load_thread(host_thread)["messages"]])
+        with patch.object(self.bridge, "_room_run", return_value={"ok": False, "error": "모델 오류"}):
+            self.assertTrue(self.bridge.room_post(host_thread, "해 줘")["ok"])
+            self.wait(lambda: "모델 오류" in storage.load_thread(host_thread)["messages"][-1]["content"])
         self.as_("b@example.com")
         hub.sync()
         last = storage.load_thread(member_thread)["messages"][-1]
         self.assertEqual(last["role"], "room")
-        self.assertIn("시작하지 못했습니다", last["content"])
-
-    def test_only_one_device_runs_the_agent(self):
-        import rooms
-        rid, host_thread, _, hub = self.make_room()
-        other = rooms.RoomHub(self.bridge)
-        hub.refresh_rooms()
-        self.assertTrue(hub.rooms[rid]["runs_here"])
-        with patch.object(other, "_device", lambda: "another-device-0123456789"):
-            other.refresh_rooms()
-            self.assertFalse(other.rooms[rid]["runs_here"])
-            other.action(rid, "run_here")
-            self.assertTrue(other.rooms[rid]["runs_here"])
-        self.assertEqual(self.run_host(hub, host_thread), [])     # 이 기기는 이제 답하지 않는다
-        self.assertFalse(hub.rooms[rid]["runs_here"])
-        self.assertEqual(hub._load()["pending"], {})
+        self.assertIn("a@example.com의 에이전트가 시작하지 못했습니다", last["content"])
+        self.assertNotIn("모델 오류", last["content"])                # 자세한 오류는 본인에게만
 
     def test_huge_answer_and_broken_messages(self):
         rid, host_thread, member_thread, hub = self.make_room()
@@ -436,15 +496,16 @@ class RoomFlowTests(unittest.TestCase):
                     (rid, "b@example.com", "user", "{not json", 9, int(time.time())))
         raw.commit()
         raw.close()
+        hub.sync()
         big = "가나다라마바사 " * 60_000                      # 48만 자: 서버 상한(256KB 암호문)에 맞게 줄여서 보낸다
-        self.run_host(hub, host_thread, big)
-        self.wait(lambda: self.answered(host_thread) and self.answered(host_thread)[-1].get("room_msg"))
+        self.run_mine(host_thread, "길게", big)
         self.as_("b@example.com")
         hub.sync()
         got = self.answered(member_thread)
-        self.assertEqual(len(got), 1)
-        self.assertIn("줄였습니다", got[0]["content"])
-        self.assertTrue(self.bridge.room_post(member_thread, "다음")["ok"])   # 깨진 글 하나로 멈추지 않는다
+        self.assertEqual(len(got), 2)
+        self.assertIn("줄였습니다", got[-1]["content"])
+        self.assertEqual(got[-1]["room_from"], "a@example.com")
+        self.assertEqual(len(self.run_mine(member_thread, "다음")), 1)   # 깨진 글 하나로 멈추지 않는다
 
     def test_post_errors(self):
         rid, host_thread, member_thread, hub = self.make_room()
@@ -475,11 +536,12 @@ class RoomFlowTests(unittest.TestCase):
         r = self.bridge.room_invite(rid, "a@example.com")
         self.assertFalse(r["ok"])                                  # 참가자는 초대하지 못한다
         self.assertFalse(self.bridge.room_action(rid, "close")["ok"])
-        self.assertFalse(self.bridge.room_action(rid, "run_here")["ok"])
+        self.assertFalse(self.bridge.room_action(rid, "run_here")["ok"])   # 2.9.5: 기기 넘겨받기가 없다(각자 자기 기기)
         self.assertFalse(self.bridge.room_action(rid, "explode")["ok"])
 
-    def test_strict_confirm_times_out_and_tells_the_room(self):
+    def test_strict_confirm_times_out(self):
         import main
+        import storage
         rid, host_thread, _, hub = self.make_room()
         hub.sync()
         told = []
@@ -487,8 +549,9 @@ class RoomFlowTests(unittest.TestCase):
             start = time.time()
             self.assertFalse(self.bridge._confirm(host_thread, "run", "명령", "rm -rf ~", lambda: True, set(), strict=True))
             self.assertLess(time.time() - start, 3)
-        self.wait(lambda: told)
-        self.assertNotIn("rm -rf", told[0])                       # 무엇을 하려는지는 참가자에게 알리지 않는다
+        self.assertEqual(told, [])                                  # 무엇을 하려는지는 다른 참가자에게 알리지 않는다
+        self.assertIn("승인 요청에", storage.load_thread(host_thread)["messages"][-1]["content"])
+        self.assertTrue(any(e.get("type") == "confirm_expired" for e in self.events))
 
     def test_room_agent_skills_and_context(self):
         import agent
@@ -504,8 +567,9 @@ class RoomFlowTests(unittest.TestCase):
         def fake_run(self_, history, task, forced=None, attached=()):
             seen["skills"] = {k: v.source for k, v in self_.skills.items()}
             return "ok"
+        hub.sync()
         with patch.object(main.Agent, "run", fake_run):
-            hub.sync()
+            self.assertTrue(self.bridge.room_post(host_thread, "스킬")["ok"])
             self.wait(lambda: "skills" in seen)
         self.assertNotIn("my-secret", seen["skills"])
         self.assertTrue(all(src == "내장" for src in seen["skills"].values()))
@@ -522,6 +586,130 @@ class RoomFlowTests(unittest.TestCase):
         self.assertIn("rooms", account.refresh(self.bridge._config)["features"])
         with patch.object(account, "_request", side_effect=AssertionError("다시 묻지 않아야 함")):
             account.refresh(self.bridge._config)                          # 같은 버전·6시간 안이면 서버에 묻지 않는다
+
+    # ---- 2.9.5 파일·이미지 ----
+
+    def attach(self, name, data):
+        import attachments
+        import base64
+        import uuid
+        aid = uuid.uuid4().hex
+        item = attachments.upload_chunk(aid, name, 0, base64.b64encode(data).decode(), True)
+        return item["id"]
+
+    PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                        "1f15c4890000000d49444154789c63f8cfc0f01f0005000201e2b4e2950000000049454e44ae426082")
+
+    def test_files_and_images_in_and_out(self):
+        import main
+        import storage
+        rid, host_thread, member_thread, hub = self.make_room()
+        # 참가자 b: 이미지와 글 파일을 보내고, b의 에이전트가 첨부로 받아 결과 파일을 만든다
+        self.as_("b@example.com")
+        hub.sync()
+        img, doc = self.attach("chart.png", self.PNG), self.attach("data.csv", "x,y\n1,2\n".encode())
+        seen = {}
+
+        def fake_run(self_, history, task, forced=None, attached=()):
+            seen.update(task=task, attached=[a["name"] for a in attached], ws=str(self_.workspace))
+            out = Path(self_.workspace) / "결과"
+            out.mkdir(exist_ok=True)
+            (out / "report.md").write_text("# 보고서\n평균 1.5", encoding="utf-8")
+            (out / "plot.png").write_bytes(self.PNG)
+            (out / "bundle.zip").write_bytes(b"PK\x03\x04" + b"\x00" * 100)
+            (Path(self_.workspace) / "받은 파일" / "data.csv").write_text("고친 것", encoding="utf-8")   # 받은 파일은 다시 안 보냄
+            return "정리했습니다. 결과 폴더를 보세요."
+        with patch.object(main.Agent, "run", fake_run):
+            r = self.bridge.send(member_thread, "", True, [img, doc])            # 글 없이 파일만도 된다
+            self.assertTrue(r["ok"], r)
+            self.wait(lambda: self.answered(member_thread)[-1].get("attachments"))
+        self.assertEqual([a["name"] for a in r["message"]["attachments"]], ["chart.png", "data.csv"])
+        self.assertEqual(seen["attached"], ["chart.png", "data.csv"])
+        self.assertIn("받은 파일/chart.png", seen["task"])
+        mine = storage.session_dir(member_thread)
+        self.assertEqual(seen["ws"], str(mine))
+        self.assertTrue((mine / "받은 파일" / "chart.png").is_file())
+        mine_answer = self.answered(member_thread)[-1]
+        self.assertEqual(sorted(a["name"] for a in mine_answer["attachments"]), ["plot.png", "report.md"])
+        raw = sqlite3.connect(os.path.join(self.tmp.name, "a.sqlite3"))
+        blobs = " ".join(r[0] for r in raw.execute("SELECT body FROM room_files"))
+        raw.close()
+        self.assertNotIn("x,y", blobs)                                       # 서버에는 암호문만
+
+        # 호스트 a: b가 보낸 파일·b의 에이전트 결과가 a의 폴더에도 같은 구조로 오고, a의 에이전트는 돌지 않는다
+        self.as_("a@example.com")
+        self.assertEqual(self.sync_counting(hub), [])
+        folder = storage.session_dir(host_thread)
+        self.assertEqual((folder / "받은 파일" / "data.csv").read_text(encoding="utf-8"), "x,y\n1,2\n")
+        self.assertTrue((folder / "받은 파일" / "chart.png").is_file())
+        self.assertEqual((folder / "결과" / "report.md").read_text(encoding="utf-8"), "# 보고서\n평균 1.5")
+        self.assertTrue((folder / "결과" / "bundle.zip").is_file())
+        users = [m for m in storage.load_thread(host_thread)["messages"] if m["role"] == "user"]
+        self.assertEqual([a["name"] for a in users[-1]["attachments"]], ["chart.png", "data.csv"])
+        got = self.answered(host_thread)[-1]
+        self.assertEqual(got["room_from"], "b@example.com")
+        self.assertEqual(sorted(a["name"] for a in got["attachments"]), ["plot.png", "report.md"])
+        self.assertIn("📁 폴더에 저장: 결과/bundle.zip", got["content"])
+
+        # a가 이어서 일하면 a의 에이전트는 a의 폴더(b의 결과가 이미 있다)에서 일하고, 새로 만든 것만 보낸다
+        def fake_run2(self_, history, task, forced=None, attached=()):
+            (Path(self_.workspace) / "결과" / "final.md").write_text("최종", encoding="utf-8")
+            return "마무리했습니다."
+        with patch.object(main.Agent, "run", fake_run2):
+            self.assertTrue(self.bridge.room_post(host_thread, "마무리해 줘")["ok"])
+            self.wait(lambda: self.answered(host_thread)[-1].get("attachments") and not self.answered(host_thread)[-1].get("room_from"))
+        self.assertEqual([a["name"] for a in self.answered(host_thread)[-1]["attachments"]], ["final.md"])
+        self.as_("b@example.com")
+        hub.sync()
+        self.assertEqual((mine / "결과" / "final.md").read_text(encoding="utf-8"), "최종")
+        opened = []
+        with patch.object(main, "open_path", lambda p: opened.append(p)):
+            self.assertTrue(self.bridge.room_open_folder(member_thread)["ok"])
+            self.assertFalse(self.bridge.room_open_folder(storage.new_thread()["id"])["ok"])
+        self.assertEqual(opened, [str(mine)])
+
+    def test_hostile_file_messages_are_contained(self):
+        import account
+        import e2e
+        import hashlib
+        import storage
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        key = hub.keys[rid]
+        good = b"hello"
+        fid = account.room_file_put(rid, e2e.room_seal_file(good, key, rid))
+        bad = account.room_file_put(rid, e2e.room_seal_file(b"evil", key, rid))
+        sha = hashlib.sha256(good).hexdigest()
+        files = [{"fid": fid, "name": "x.txt", "size": 5, "sha": sha, "path": "../../../../outside/x.txt"},
+                 {"fid": bad, "name": "y.txt", "size": 4, "sha": sha, "path": "y.txt"},          # 해시가 다르다
+                 {"fid": 999999, "name": "z.txt", "size": 4, "sha": sha},                        # 없는 파일
+                 {"fid": fid, "name": "big.bin", "size": 99 * 1024 * 1024, "sha": sha},          # 너무 크다
+                 "not a dict"]
+        body = e2e.room_seal({"text": "결과", "files": files}, key, rid)
+        account.room_call(rid, "post", {"kind": "agent", "body": body})
+        self.as_("b@example.com")
+        hub.sync()
+        got = self.answered(member_thread)[-1]
+        folder = storage.session_dir(member_thread)
+        self.assertEqual((folder / "outside" / "x.txt").read_bytes(), good)       # 폴더 안으로만
+        self.assertFalse((storage.SESSIONS_DIR.parent / "outside").exists())
+        self.assertFalse((folder / "y.txt").exists())
+        self.assertEqual(got["content"].count("⚠"), 3)
+        self.assertIn("내용이 맞지 않습니다", got["content"])
+
+    def test_file_send_errors(self):
+        import storage
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        r = self.bridge.room_post(host_thread, "", [self.attach(f"f{i}.txt", b"x") for i in range(11)])
+        self.assertIn("10개", r["error"])
+        r = self.bridge.room_post(host_thread, "", ["0" * 32])
+        self.assertFalse(r["ok"])
+        with patch("rooms.FILE_BYTES", 3):
+            r = self.bridge.room_post(host_thread, "", [self.attach("big.txt", b"abcdef")])
+        self.assertIn("너무 큽니다", r["error"])
+        self.assertTrue(self.bridge.room_post(host_thread, "파일 없이")["ok"])
+        self.assertEqual(storage.load_thread(host_thread)["messages"][-1]["content"], "파일 없이")
 
     def test_compose_task_limits(self):
         import rooms

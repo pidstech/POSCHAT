@@ -906,11 +906,11 @@ textarea.mail-reply { width: 100%; box-sizing: border-box; font-family: inherit;
 .room-create { margin-top: 6px; }
 .room-create summary { cursor: pointer; font-weight: 500; margin-bottom: 6px; }
 #topbar.in-room #agent-label, #topbar.in-room #desktop-label { display: none; }
-#topbar.room-member #thread-model-picker, #topbar.room-member #thread-effort-picker { display: none; }
 @media (max-width: 420px) {
   /* 2.9.4 회원: 공용 작업 공간 버튼까지 다섯 개가 되면 휴대폰 폭에서는 에이전트 토글의 글자를 숨긴다(스위치·설명은 그대로) */
   #topbar:has(#btn-rooms:not([hidden])) .mode-toggle > span:last-child { display: none; }
   #topbar:has(#btn-rooms:not([hidden])) .mode-toggle { padding: 6px 2px; }
 }
-/* 방에서는 글만 보낸다(첨부·작업 폴더 없음). 대화 공유는 다른 참가자의 글을 밖으로 보내게 되어 숨긴다 */
-body.in-room #btn-attach, body.in-room #ws-chip, body.in-room #btn-share { display: none; }
+/* 방에서는 작업 폴더를 바꾸지 않는다(띠의 '폴더 열기'). 대화 공유는 다른 참가자의 글을 밖으로 보내게 되어 숨긴다 */
+body.in-room #ws-chip, body.in-room #btn-share { display: none; }
+.msg.assistant .body > .msg-files { margin-top: 8px; }

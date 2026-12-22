@@ -49,15 +49,15 @@ window.roomBanner = () => {
     return h("div", { class: "mail-banner room-banner" }, "👥 이 공용 작업 공간은 닫혔거나 더 이상 참가자가 아닙니다. 지난 대화만 볼 수 있습니다.");
   }
   const others = (room.members || []).filter((m) => m !== room.host);
-  const host = room.role === "host" ? (room.runs_here ? "내가 호스트" : "내가 호스트(에이전트는 다른 기기에서)") : `호스트 ${room.host}`;
-  const online = room.role === "host" && room.runs_here ? "" : room.online ? " · 🟢 호스트 연결됨" : " · ⚪ 호스트 연결 안 됨(돌아오면 답합니다)";
+  const host = room.role === "host" ? "내가 호스트" : `호스트 ${room.host}`;
   return h("div", { class: "mail-banner room-banner" },
-    h("span", {}, `👥 공용 작업 공간 · ${host} · 참가자 ${others.length}명${online}`),
+    h("span", {}, `👥 공용 작업 공간 · ${host} · 참가자 ${others.length}명`),
+    h("button", { class: "btn", type: "button", title: "이 공간의 파일(받은 파일·에이전트 결과)이 모이는 이 PC의 폴더를 엽니다",
+      onclick: async () => { const r = await api().room_open_folder(S.currentId); if (!r.ok) toast(r.error || "폴더를 열지 못했습니다"); } }, "📁 폴더 열기"),
     h("button", { class: "btn", type: "button", onclick: () => showRooms(room.id) }, "관리"),
-    h("small", { class: "mail-note" }, room.role === "host" && room.runs_here
-      ? "참가자의 메시지는 모두 이 PC의 내 에이전트(내 API 키)에게 갑니다. 에이전트는 이 공간 전용 폴더에서만 일하고, 내 기억·다른 대화·커넥터는 쓰지 않습니다. 명령 실행은 매번 내가 승인합니다."
-      : room.role === "host" ? "이 공간의 에이전트는 공간을 만든 기기에서 돌아갑니다. 이 기기에서 답하게 하려면 '관리'에서 '이 기기에서 답하기'를 누르세요."
-      : `여기에 쓰는 메시지는 모두 ${room.host}의 에이전트에게 가고, 답은 모든 참가자에게 보입니다.`));
+    h("small", { class: "mail-note" },
+      "내 메시지는 내 에이전트가 내 API 키(내 크레딧)로 답하고, 다른 사람의 메시지는 그 사람의 에이전트가 답합니다. 답과 📎 파일·결과 파일은 모두에게 보이고, "
+      + "이 PC의 공간 폴더에도 모입니다(파일당 10MB). 에이전트는 이 공간 폴더에서만 일하고 내 기억·다른 대화·커넥터는 쓰지 않으며, 명령 실행은 매번 내가 승인합니다."));
 };
 
 async function showRooms(focusId) {
@@ -97,11 +97,6 @@ async function showRooms(focusId) {
       const others = (room.members || []).filter((m) => m !== room.host);
       const actions = h("div", { class: "row", style: "gap:6px;margin-top:6px;flex-wrap:wrap" },
         h("button", { class: "btn primary", type: "button", onclick: () => open(room) }, "열기"));
-      if (isHost && !room.runs_here) {
-        actions.append(h("button", { class: "btn", type: "button", title: "같은 계정의 다른 기기 대신 이 기기에서 참가자에게 답합니다",
-          onclick: () => confirm("이 기기에서 참가자에게 답하게 할까요? 지금 답하던 기기는 더 이상 답하지 않습니다.")
-            && act(() => api().room_action(room.id, "run_here"), "이 기기에서 답합니다") }, "이 기기에서 답하기"));
-      }
       if (isHost) {
         const invite = h("input", { type: "text", placeholder: "초대할 회원 이메일 (쉼표로 여러 명)", class: "room-invite" });
         actions.append(invite,
@@ -118,8 +113,7 @@ async function showRooms(focusId) {
           onclick: () => confirm(`${m}님을 내보낼까요?`) && act(() => api().room_action(room.id, "remove", m), "내보냈습니다") }) : null)));
       list.append(h("div", { class: "mail-item room-item" + (room.id === focusId ? " focus" : "") },
         h("div", { class: "mail-head" }, h("b", {}, `👥 ${room.title}`),
-          h("span", {}, isHost ? (room.runs_here ? " · 내가 호스트(이 기기에서 답함)" : " · 내가 호스트(다른 기기에서 답함)")
-            : ` · 호스트 ${room.host} · ${room.online ? "🟢 연결됨" : "⚪ 연결 안 됨"}`),
+          h("span", {}, isHost ? " · 내가 호스트" : ` · 호스트 ${room.host}`),
           room.pending ? h("span", {}, ` · 답을 기다리는 메시지 ${room.pending}개`) : null),
         others.length ? members : h("small", {}, "아직 참가자가 없습니다."),
         actions));
@@ -142,15 +136,15 @@ async function showRooms(focusId) {
     title: "공용 작업 공간 (회원 베타)",
     wide: true,
     body: h("div", {},
-      h("p", {}, "여러 사람이 에이전트 하나를 단체 채팅방처럼 함께 씁니다. 공간을 연 사람(호스트)의 PC에서 호스트의 API 키로 에이전트가 일하고, ",
-        "참가자의 메시지는 모두 그 에이전트에게 갑니다. 메시지는 참가자 기기에서만 열리도록 암호화합니다."),
+      h("p", {}, "여러 사람이 단체 채팅방처럼 에이전트와 함께 일합니다. 각자 보낸 메시지는 각자의 에이전트가 자기 API 키(자기 크레딧)로 답하고, ",
+        "답과 파일은 모두에게 보입니다. 메시지와 파일은 참가자 기기에서만 열리도록 암호화합니다."),
       list,
       h("details", { class: "room-create", open: !ROOMS.list.length },
         h("summary", {}, "새 공용 작업 공간 만들기 (내가 호스트)"),
         h("div", { class: "field" }, h("label", {}, "이름"), title),
         h("div", { class: "field" }, h("label", {}, "초대할 사람"), emails),
-        h("small", {}, "호스트의 에이전트는 이 공간 전용 폴더에서만 일하고, 호스트의 기억·USER.md·다른 대화·커넥터·컴퓨터 조작·브라우저는 쓰지 않습니다. ",
-          "명령 실행 같은 작업은 호스트 설정과 관계없이 매번 호스트가 승인합니다. 호스트의 앱이 켜져 있어야 답하고, 꺼져 있던 동안 온 메시지는 다시 켜면 한 번에 답합니다."),
+        h("small", {}, "호스트는 초대·내보내기·닫기를 맡습니다. 에이전트는 각자의 PC에서 이 공간 폴더에서만 일하고, 기억·USER.md·다른 대화·커넥터·컴퓨터 조작·브라우저는 쓰지 않습니다. ",
+          "명령 실행 같은 작업은 설정과 관계없이 매번 메시지를 보낸 사람이 승인합니다."),
         h("div", { class: "row", style: "margin-top:8px" },
           h("button", { class: "btn primary", type: "button", onclick: (e) => create(e.target) }, "만들기")))),
     buttons: [{ label: "닫기", value: null }],

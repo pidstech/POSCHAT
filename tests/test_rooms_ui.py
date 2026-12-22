@@ -20,6 +20,8 @@ HAVE_PLAYWRIGHT = importlib.util.find_spec("playwright") is not None
 CHROMIUM = os.environ.get("PLAYWRIGHT_CHROMIUM") or ("/opt/pw-browsers/chromium" if os.path.exists("/opt/pw-browsers/chromium") else None)
 SHOTS = os.environ.get("POSCHAT_UI_SHOTS")
 FAST = {"n": 2 ** 10, "r": 8, "p": 1}
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                    "1f15c4890000000d49444154789c63f8cfc0f01f0005000201e2b4e2950000000049454e44ae426082")
 
 
 @unittest.skipUnless(HAVE_PLAYWRIGHT, "Playwright가 없어 화면 점검을 건너뜁니다")
@@ -93,7 +95,6 @@ class RoomsUiTests(unittest.TestCase):
     def test_rooms_screens(self):
         from playwright.sync_api import sync_playwright
         import main
-        import storage
         import ui_harness
 
         with sync_playwright() as p:
@@ -130,36 +131,34 @@ class RoomsUiTests(unittest.TestCase):
                 page.click(".thread:has-text('👥 졸업 프로젝트')")
                 page.wait_for_selector(".room-banner")
                 self.assertIn("호스트 a@example.com", page.inner_text(".room-banner"))
-                for sel in ("#thread-model-picker", "#thread-effort-picker", "#agent-label"):
-                    self.assertFalse(self.visible(page, sel), sel)
+                self.assertIn("내 API 키", page.inner_text(".room-banner"))
+                self.assertFalse(self.visible(page, "#agent-label"))
+                self.assertTrue(self.visible(page, "#thread-model-picker"))     # 2.9.5: 내 에이전트라 모델도 내가 고른다
+                self.assertTrue(self.visible(page, "#btn-attach"))           # 2.9.5: 방에서도 파일·이미지를 보낸다
+                self.assertFalse(self.visible(page, "#ws-chip"))
+                png = os.path.join(self.tmp.name, "chart.png")
+                with open(png, "wb") as f:
+                    f.write(PNG)
+                page.set_input_files("#file-input", png)
+                page.wait_for_function("S.attach.length === 1 && S.attach[0].status === 'ready'")
                 page.fill("#input", "데이터 전처리 계획 세워 줘")
-                page.click("#btn-send")
-                page.wait_for_selector(".msg.user .bubble:has-text('데이터 전처리')")
+
+                def fake_run(self_, history, task, forced=None, attached=()):
+                    import pathlib
+                    assert [a["name"] for a in attached] == ["chart.png"], attached
+                    (pathlib.Path(self_.workspace) / "plot.png").write_bytes(PNG)
+                    return "1) 결측치 처리 2) 정규화 — **pandas**로 하면 됩니다."
+                with patch.object(main.Agent, "run", fake_run):          # b의 에이전트(b의 API 키)가 답한다
+                    page.click("#btn-send")
+                    page.wait_for_selector(".msg.user .bubble:has-text('데이터 전처리')")
+                    page.wait_for_selector(".msg.user .msg-files")
+                    page.wait_for_selector(".msg.assistant .msg-files .file-img img[src^='data:']", timeout=15000)   # 결과 이미지
                 self.assertEqual(page.locator(".msg.user.from-other").count(), 0)   # 내 메시지는 보낸 사람 표시 없음
-
-                # 호스트 a의 앱이 답한다
-                self.bridge.account_auth("logout")
-                assert self.bridge.account_auth("login", "a@example.com", "pass-word-123")["ok"]
-                host_thread = next(r["thread_id"] for r in self.bridge.rooms_status()["rooms"])
-                with patch.object(main.Agent, "run", lambda *a, **k: "1) 결측치 처리 2) 정규화 — **pandas**로 하면 됩니다."):
-                    self.bridge._rooms().sync()
-                    end = time.time() + 10
-                    while time.time() < end and not (storage.load_thread(host_thread)["messages"][-1].get("room_msg")
-                                                     and storage.load_thread(host_thread)["messages"][-1]["role"] == "assistant"):
-                        time.sleep(0.05)
-                page.reload()
-                page.wait_for_selector(".msg.user.from-other")
-                self.assertIn("b@example.com", page.inner_text(".msg.user.from-other .room-from"))
-                self.shot(page, "3-host-answered")
-
-                # 참가자 b: 호스트 에이전트의 답(누구의 에이전트인지)
-                self.switch("b@example.com")
-                page.reload()
-                page.wait_for_selector(".msg.assistant .room-from")
-                self.assertEqual(page.inner_text(".msg.assistant .room-from"), "a@example.com의 에이전트")
+                self.assertEqual(page.locator(".msg.assistant .room-from").count(), 0)   # 내 에이전트의 답
                 self.assertIn("pandas", page.inner_text(".msg.assistant"))
-                self.shot(page, "4-member-room")
-                for sel in ("#btn-share", "#btn-attach", "#ws-chip"):        # 방에서는 글만, 공유는 숨김
+                self.assertTrue(page.locator(".room-banner button:has-text('폴더 열기')").is_visible())
+                self.shot(page, "3-member-answered")
+                for sel in ("#btn-share", "#ws-chip"):                      # 작업 폴더 바꾸기·공유는 숨김
                     self.assertFalse(self.visible(page, sel), sel)
                 self.assertIn("공용 작업 공간에 메시지", page.get_attribute("#input", "placeholder"))
                 page.click(".room-banner button:has-text('관리')")
@@ -168,6 +167,19 @@ class RoomsUiTests(unittest.TestCase):
                 self.assertEqual(page.locator(".room-item .btn:has-text('초대')").count(), 0)
                 self.shot(page, "5-member-manage")
                 page.keyboard.press("Escape")
+
+                # 호스트 a: b의 메시지·파일과 b의 에이전트 답(누구의 에이전트인지)이 보인다
+                end = time.time() + 10
+                while time.time() < end and self.bridge._chat_runs:
+                    time.sleep(0.05)
+                self.switch("a@example.com")
+                page.reload()
+                page.wait_for_selector(".msg.user.from-other")
+                self.assertIn("b@example.com", page.inner_text(".msg.user.from-other .room-from"))
+                page.wait_for_selector(".msg.assistant .room-from")
+                self.assertEqual(page.inner_text(".msg.assistant .room-from"), "b@example.com의 에이전트")
+                page.wait_for_selector(".msg.assistant .msg-files .file-img img[src^='data:']")
+                self.shot(page, "4-host-room")
 
                 # 휴대폰 폭: 방 대화와 일반 대화(버튼 다섯 개) 모두 위쪽 막대가 넘치지 않는다
                 for width in (390, 360):
