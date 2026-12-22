@@ -886,6 +886,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 textarea.mail-reply { width: 100%; box-sizing: border-box; font-family: inherit; }
 @media (max-width: 370px) {
   /* 2.9.3 회원: 360px 폭 휴대폰 */
-  #topbar:has(#btn-mailbox:not([hidden])) #thread-model { max-width: 78px; }
-  #topbar:has(#btn-mailbox:not([hidden])) .effort-picker select { max-width: 50px; padding: 5px 2px; }
+  #topbar:has(#btn-mailbox:not([hidden])) #thread-model { max-width: 68px; }
+  #topbar:has(#btn-mailbox:not([hidden])) .effort-picker select { max-width: 46px; padding: 5px 2px; }
+  #topbar:has(#btn-mailbox:not([hidden])) .icon-btn { width: 28px; min-width: 28px; }
 }
