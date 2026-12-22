@@ -1,6 +1,6 @@
 # POSCHAT 개인정보 처리방침
 
-시행일: 2026년 12월 22일(2.9.3 회원 베타: 대화 공유·에이전트 우편) · 적용 대상: POSCHAT 데스크톱 앱(Windows·macOS)과 안드로이드 앱(Microsoft Store판 포함)
+시행일: 2026년 12월 22일(2.9.4 회원 베타: 에이전트 공용 작업 공간) · 적용 대상: POSCHAT 데스크톱 앱(Windows·macOS)과 안드로이드 앱(Microsoft Store판 포함)
 
 POSCHAT은 PIDS Tech. 팀이 만들고 관리하는 비공식 프로젝트입니다(포항공과대학교(POSTECH)의 공식 제품이 아닙니다).
 이 문서는 앱이 어떤 정보를 어디에 저장하고, 어디로 보내는지 설명합니다.
@@ -9,6 +9,7 @@ POSCHAT은 PIDS Tech. 팀이 만들고 관리하는 비공식 프로젝트입니
 - **우리(개발자)는 사용자의 대화·파일을 받거나 모으지 않습니다.** 개발자가 운영하는 서버는 업데이트 서버와, 2.9.1부터 **선택 회원 서버**입니다. 앱은 이 서버들에 대화·파일·API 키를 보내지 않습니다.
 - 회원 가입은 선택입니다(고급 베타 기능용). 가입하면 **이메일과 비밀번호의 해시**만 회원 서버에 저장합니다. 가입하지 않으면 회원 서버에 아무것도 보내지 않습니다.
 - 회원이 **대화 공유·에이전트 우편**(2.9.3 베타)을 쓰면, 받는 사람 기기에서만 열리는 **암호문**이 회원 서버를 거쳐 전달됩니다(종단간 암호화, 서버는 내용을 읽을 수 없음, 받지 않으면 30일 뒤 삭제).
+- 회원이 **에이전트 공용 작업 공간**(2.9.4 베타)을 쓰면, 공간 이름과 메시지가 참가자 기기에서만 열리는 **암호문**으로 회원 서버를 거쳐 참가자에게 전달됩니다. 메시지는 공간을 연 사람(호스트)의 PC에서 호스트의 API 키로 AI 서비스에 보내집니다. 따라서 내가 쓴 글은 다른 참가자와 호스트가 쓰는 AI 서비스에 전달됩니다.
 - 사용자가 보낸 질문과 첨부는 **사용자가 고른 AI 모델 서비스**로 바로 전송됩니다.
 - 대화·설정·기록은 **사용자의 기기**에 저장되고, API 키·토큰은 운영체제의 보안 저장소에 둡니다.
 - 연결(커넥터)·동기화·외부 전송 기능은 **사용자가 켰을 때만** 동작합니다.
@@ -30,7 +31,7 @@ POSCHAT은 PIDS Tech. 팀이 만들고 관리하는 비공식 프로젝트입니
 | 사용자가 고른 AI 모델 서비스: POSTECH GenAI API(기본), Anthropic Claude API, 사용자가 넣은 호환 API 주소 | 질문, 대화 맥락, 첨부한 파일·코드의 내용, 에이전트가 읽은 파일의 일부 | 질문을 보내거나 에이전트에게 일을 맡길 때 |
 | 로컬 AI(Ollama, 이 기기 안) | 위와 같음 | 'AI 실행 정책'에서 로컬 모델을 쓸 때. 기기 밖으로 나가지 않습니다 |
 | Ollama(`ollama.com`·`registry.ollama.ai`) | 일반적인 HTTP 정보 | '로컬 모델 간편 설정'이나 모델 받기를 누를 때 설치 파일(Windows)·모델 받기. 대화 내용은 보내지 않습니다 |
-| 회원 서버(PIDS Tech.가 운영, `pidstech.com/api/account`, HTTPS) — 가입·로그인한 사람만 | 이메일, 비밀번호(전송만, 서버에는 scrypt 해시만 저장), 로그인 토큰 | 가입·로그인·로그아웃·탈퇴할 때와, 베타 기능 확인(6시간에 한 번). 대화·파일·설정은 보내지 않습니다. 서버에는 이메일·비밀번호 해시·가입 시각·토큰 해시(30일 만료)만 남고, **설정 → POSCHAT 회원 → 회원 탈퇴**로 바로 지울 수 있습니다. 서버 기록에는 이메일을 남기지 않습니다. **2.9.3 대화 공유·에이전트 우편을 쓸 때만**: 우편 암호화용 공개키와 비밀번호로 잠근 개인키(서버는 풀 수 없음), 그리고 보낸 우편의 암호문·보낸 사람과 받는 사람 이메일·크기·시각을 받는 사람이 받거나 지울 때까지(최대 30일) 보관합니다. 받는 사람에게는 보낸 사람의 이메일이 보입니다. 탈퇴하면 키와 받은 우편도 지웁니다 |
+| 회원 서버(PIDS Tech.가 운영, `pidstech.com/api/account`, HTTPS) — 가입·로그인한 사람만 | 이메일, 비밀번호(전송만, 서버에는 scrypt 해시만 저장), 로그인 토큰 | 가입·로그인·로그아웃·탈퇴할 때와, 베타 기능 확인(6시간에 한 번). 대화·파일·설정은 보내지 않습니다. 서버에는 이메일·비밀번호 해시·가입 시각·토큰 해시(30일 만료)만 남고, **설정 → POSCHAT 회원 → 회원 탈퇴**로 바로 지울 수 있습니다. 서버 기록에는 이메일을 남기지 않습니다. **2.9.3 대화 공유·에이전트 우편을 쓸 때만**: 우편 암호화용 공개키와 비밀번호로 잠근 개인키(서버는 풀 수 없음), 그리고 보낸 우편의 암호문·보낸 사람과 받는 사람 이메일·크기·시각을 받는 사람이 받거나 지울 때까지(최대 30일) 보관합니다. 받는 사람에게는 보낸 사람의 이메일이 보입니다. 탈퇴하면 키와 받은 우편도 지웁니다. **2.9.4 공용 작업 공간을 쓸 때만**: 공간마다 참가자 이메일 목록과 참가자별로 봉인한 공간 키, 공간 이름과 메시지의 암호문·보낸 사람 이메일·시각을 둡니다(서버는 내용을 읽을 수 없음). 메시지는 공간마다 최근 2000개, 최대 30일까지만 두고, 호스트가 공간을 닫거나 탈퇴하면 바로 지웁니다. 참가자가 나가거나 내보내지면 그 사람의 목록 항목과 봉인한 키를 지웁니다 |
 | 업데이트 서버(PIDS Tech.가 운영) | 일반적인 HTTP 정보(IP 주소·시각·`POSCHAT` 이름표). 앱 버전·사용자 정보는 보내지 않습니다 | 새 버전 확인(설정에서 끌 수 있음)과 설치 파일 받기. Microsoft Store판은 확인만 하고 내려받지 않습니다 |
 | GitHub(`raw.githubusercontent.com`), 받지 못하면 업데이트 서버 | 일반적인 HTTP 정보(IP 주소·시각·`POSCHAT` 이름표) | 하루에 한 번 모델 목록(공개 저장소의 `models.json`) 받기(설정 → 업데이트에서 끌 수 있음). 받기만 하고 아무것도 보내지 않습니다 |
 | Hugging Face(`huggingface.co`) | 일반적인 HTTP 정보 | PO노트의 음성 인식 모델을 처음 받을 때. 음성은 이 기기 안에서만 처리합니다 |
@@ -75,7 +76,7 @@ POSCHAT은 만 14세 미만 아동을 대상으로 하지 않으며, 아동의 �
 ---
 
 ## Privacy Policy (English summary)
-POSCHAT is an unofficial project by the PIDS Tech. team; it is not an official product of POSTECH. **The developer runs an update server and, since 2.9.1, an optional account server; the app sends neither any chats, files, or API keys.** Signing up is optional (for beta features): the account server stores only your email, a scrypt hash of your password, and hashed login tokens (30-day expiry). You can delete your account at any time in Settings → POSCHAT account. If you use the 2.9.3 beta conversation sharing or agent mail, the account server also relays end-to-end encrypted messages (it cannot read them), keeps your public key and a password-locked private key, and stores each message with the sender/recipient emails until it is received or deleted (at most 30 days).
+POSCHAT is an unofficial project by the PIDS Tech. team; it is not an official product of POSTECH. **The developer runs an update server and, since 2.9.1, an optional account server; the app sends neither any chats, files, or API keys.** Signing up is optional (for beta features): the account server stores only your email, a scrypt hash of your password, and hashed login tokens (30-day expiry). You can delete your account at any time in Settings → POSCHAT account. If you use the 2.9.3 beta conversation sharing or agent mail, the account server also relays end-to-end encrypted messages (it cannot read them), keeps your public key and a password-locked private key, and stores each message with the sender/recipient emails until it is received or deleted (at most 30 days). If you use the 2.9.4 beta shared agent workspace, the account server relays the workspace name and messages encrypted end to end (it cannot read them), with the member email list, sender emails and timestamps; messages are kept for at most 30 days (latest 2,000 per workspace) and deleted when the host closes the workspace or deletes their account. Messages you write in a workspace are seen by the other members and sent by the host's app to the AI service the host uses.
 Your prompts and attachments are sent directly to the AI model service you choose (POSTECH GenAI API by default, Anthropic Claude API, a compatible endpoint you enter, or a local Ollama model that stays on your device).
 Chats, settings, and logs stay on your device; API keys and tokens are kept in the operating system's secure storage.
 The app contacts the update server to check for new versions (can be turned off; the Microsoft Store edition only checks; the server sees only your IP address and a generic HTTP request), GitHub (or the update server) once a day to download the public model list `models.json` (can be turned off; nothing is sent), Hugging Face to download the on-device speech model once, and paper services (arXiv, Semantic Scholar, Crossref, OpenAlex) when you search papers.
