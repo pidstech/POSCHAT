@@ -38,7 +38,7 @@ PW_MIN, PW_MAX = 10, 200
 LOCK_AFTER, LOCK_SECONDS = 10, 15 * 60
 LIMITS = {"signup": (5, 3600), "login": (20, 15 * 60), "delete": (10, 15 * 60),
           "lookup": (120, 3600), "send": (60, 3600), "room_post": (600, 3600), "room_admin": (120, 3600),
-          "room_file": (200, 3600)}
+          "room_file": (200, 3600), "room_drive": (3000, 3600), "room_drive_read": (6000, 3600)}
 FEATURES = ["reasoning", "share", "agents", "rooms"]   # 회원 베타(2.9.3 대화 공유·에이전트 우편, 2.9.4 공용 작업 공간)
 # 2.9.3 우편함(대화 공유·에이전트 우편). 서버는 암호문만 보관한다(종단간 암호화: 받는 사람 기기에서만 풀린다).
 MAX_MAIL_BODY = 4 * 1024 * 1024   # 암호문(base64) 한 통
@@ -48,7 +48,7 @@ MAIL_KINDS = ("share", "agent")
 KEY_RE = re.compile(r"^[A-Za-z0-9+/=_-]{16,400}$")
 MAIL_ID_RE = re.compile(r"^inbox/(\d{1,12})(/delete)?$")
 # 2.9.4 공용 작업 공간(여러 회원이 호스트의 에이전트 하나를 함께 쓰는 방). 메시지는 방 키로 종단간 암호화된 글만 보관한다
-ROOM_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/(invite|remove|leave|close|meta|post|file)$")
+ROOM_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/(invite|remove|leave|close|meta|post|file|drive)$")
 ROOM_FILE_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/file/([0-9]{1,18})$")
 ROOM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,32}$")
 ROOM_KINDS = ("user", "agent", "system")
@@ -64,14 +64,23 @@ ROOM_FILE_TOTAL_BYTES = 800 * 1024 * 1024  # 서버 전체 합계
 ROOM_FILE_DAYS = 7
 DISK_RESERVE = 1024 * 1024 * 1024          # 디스크 여유가 이보다 적으면 파일을 받지 않는다
 ROOM_ONLINE_SECONDS = 40
+# 2.9.6 공용 작업 공간의 공유 드라이브: 파일의 최신본(공간 키로 잠근 암호문)을 공간이 있는 동안 둔다. 경로·이름도 암호문 안에만 있고,
+# 항목 id는 공간 키로 만든 경로의 HMAC이라 서버는 이름을 모른다. 지운 파일은 내용 없이 기록만 남긴다(늦게 온 기기도 지운 것을 안다)
+ROOM_DRIVE_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/drive(?:/([A-Za-z0-9_-]{16,64}))?$")
+ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+ROOM_DRIVE_BYTES = 300 * 1024 * 1024       # 공간마다(지금 있는 파일들의 암호문 합계)
+ROOM_DRIVE_TOTAL = 2 * 1024 * 1024 * 1024  # 서버 전체
+ROOM_DRIVE_ENTRIES = 20000                 # 공간마다 항목(지운 기록 포함)
+DRIVE_PAGE = 500
 GENERIC_LOGIN = "이메일 또는 비밀번호가 올바르지 않습니다."
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, extra=None):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.extra = extra or {}
 
 
 # ---- 비밀번호 ----
@@ -173,6 +182,12 @@ class Store:
             CREATE TABLE IF NOT EXISTS room_file_seen(
                 file INTEGER NOT NULL REFERENCES room_files(id) ON DELETE CASCADE, user_id INTEGER NOT NULL,
                 PRIMARY KEY(file, user_id));
+            CREATE TABLE IF NOT EXISTS room_drive(
+                room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, entry TEXT NOT NULL,
+                seq INTEGER NOT NULL, meta TEXT NOT NULL, body TEXT, size INTEGER NOT NULL DEFAULT 0,
+                by_user INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(room, entry));
+            CREATE INDEX IF NOT EXISTS room_drive_seq ON room_drive(room, seq);
+            CREATE TABLE IF NOT EXISTS counters(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
         """)
         try:
             os.chmod(path, 0o600)
@@ -582,6 +597,72 @@ def _room_methods(cls):
             return row[0]
         return 200, {"body": self.store.tx(run)}
 
+    def drive_list(self, token, room_id, after):
+        """공유 드라이브에서 after 뒤에 바뀐 항목(바뀐 순서, 한 번에 DRIVE_PAGE개). 내용은 따로 받는다."""
+        user = self.authed(token)
+        self.limits.hit("room_drive_read", f"u{user['id']}")
+        self._room(user, room_id)
+        rows = self.store.q("SELECT entry, seq, meta, size, body IS NULL AS deleted FROM room_drive WHERE room=? AND seq > ? "
+                            "ORDER BY seq LIMIT ?", (room_id, after, DRIVE_PAGE + 1))
+        used = self.store.q("SELECT COALESCE(SUM(size),0) AS n FROM room_drive WHERE room=?", (room_id,))[0]["n"]
+        return 200, {"entries": [{"entry": r["entry"], "seq": r["seq"], "meta": r["meta"], "size": r["size"],
+                                  "deleted": bool(r["deleted"])} for r in rows[:DRIVE_PAGE]],
+                     "more": len(rows) > DRIVE_PAGE, "used": used, "cap": ROOM_DRIVE_BYTES}
+
+    def drive_get(self, token, room_id, entry):
+        user = self.authed(token)
+        self.limits.hit("room_drive_read", f"u{user['id']}")
+        self._room(user, room_id)
+        rows = self.store.q("SELECT seq, body FROM room_drive WHERE room=? AND entry=?", (room_id, entry))
+        if not rows or rows[0]["body"] is None:
+            raise ApiError(404, "파일이 없습니다(지워졌습니다).")
+        return 200, {"seq": rows[0]["seq"], "body": rows[0]["body"]}
+
+    def drive_put(self, token, room_id, body):
+        """파일 하나를 올리거나(body) 지운다(body 없음). base는 올리는 쪽이 알던 버전 — 그 사이 다른 사람이 바꿨으면 409."""
+        user = self.authed(token)
+        self.limits.hit("room_drive", f"u{user['id']}")
+        self._room(user, room_id)
+        entry, base = body.get("entry"), body.get("base")
+        if not isinstance(entry, str) or not ENTRY_RE.match(entry) or not isinstance(base, int) or isinstance(base, bool) or base < 0:
+            raise ApiError(400, "잘못된 요청입니다.")
+        meta = _sealed_field(body, "meta", 4096)
+        data = body.get("body")
+        if data is not None:
+            data = _sealed_field(body, "body", ROOM_FILE_MAX)
+            if self._disk_free() - len(data) < DISK_RESERVE:
+                raise ApiError(507, "서버 저장 공간이 부족해 지금은 파일을 올릴 수 없습니다.")
+        size = len(data) if data is not None else 0
+        now = int(self.now())
+
+        def run(con):
+            row = con.execute("SELECT seq, size FROM room_drive WHERE room=? AND entry=?", (room_id, entry)).fetchone()
+            current = row["seq"] if row else 0
+            if base != current:
+                raise ApiError(409, "그 사이 다른 사람이 이 파일을 바꿨습니다.", {"seq": current})
+            old = row["size"] if row else 0
+            if row is None:
+                n = con.execute("SELECT COUNT(*) FROM room_drive WHERE room=?", (room_id,)).fetchone()[0]
+                if n >= ROOM_DRIVE_ENTRIES:
+                    raise ApiError(413, f"공유 드라이브의 파일이 너무 많습니다({ROOM_DRIVE_ENTRIES:,}개까지).")
+            if size > old:
+                used = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive WHERE room=?", (room_id,)).fetchone()[0]
+                if used - old + size > ROOM_DRIVE_BYTES:
+                    raise ApiError(413, f"공유 드라이브가 가득 찼습니다(공간마다 {ROOM_DRIVE_BYTES // 1024 // 1024}MB). "
+                                        "필요 없는 파일을 지우세요.")
+                total = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive").fetchone()[0]
+                if total - old + size > ROOM_DRIVE_TOTAL:
+                    raise ApiError(507, "서버 저장 공간이 부족해 지금은 파일을 올릴 수 없습니다.")
+            con.execute("INSERT INTO counters(name, value) VALUES('drive', 1) "
+                        "ON CONFLICT(name) DO UPDATE SET value = value + 1")
+            seq = con.execute("SELECT value FROM counters WHERE name='drive'").fetchone()[0]
+            con.execute("INSERT INTO room_drive(room, entry, seq, meta, body, size, by_user, updated) VALUES(?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT(room, entry) DO UPDATE SET seq=excluded.seq, meta=excluded.meta, body=excluded.body, "
+                        "size=excluded.size, by_user=excluded.by_user, updated=excluded.updated",
+                        (room_id, entry, seq, meta, data, size, user["id"], now))
+            return seq
+        return 200, {"seq": self.store.tx(run)}
+
     def rooms_list(self, token):
         user = self.authed(token)
         now = int(self.now())
@@ -609,14 +690,15 @@ def _room_methods(cls):
         msgs = self.store.q("SELECT x.id, x.room, x.sender_email, x.kind, x.body, x.created FROM room_msgs x "
                             "JOIN room_members m ON m.room=x.room AND m.user_id=? WHERE x.id > ? ORDER BY x.id LIMIT 200",
                             (user["id"], after))
-        rooms = self.store.q("SELECT r.id, r.host_seen FROM rooms r JOIN room_members m ON m.room=r.id AND m.user_id=?",
-                             (user["id"],))
+        rooms = self.store.q("SELECT r.id, r.host_seen, (SELECT COALESCE(MAX(d.seq),0) FROM room_drive d WHERE d.room=r.id) "
+                             "AS drive FROM rooms r JOIN room_members m ON m.room=r.id AND m.user_id=?", (user["id"],))
         return 200, {"msgs": [{"id": r["id"], "room": r["room"], "from": r["sender_email"], "kind": r["kind"],
                                "body": r["body"], "created": r["created"]} for r in msgs],
-                     "rooms": {r["id"]: {"host_online": now - r["host_seen"] < ROOM_ONLINE_SECONDS} for r in rooms}}
+                     "rooms": {r["id"]: {"host_online": now - r["host_seen"] < ROOM_ONLINE_SECONDS, "drive": r["drive"]}
+                               for r in rooms}}
 
     for f in (_room, room_create, room_invite, room_remove, room_leave, room_close, room_meta, room_post, rooms_list,
-              rooms_feed, _disk_free, room_file_put, room_file_get):
+              rooms_feed, _disk_free, room_file_put, room_file_get, drive_list, drive_get, drive_put):
         setattr(cls, f.__name__, f)
     return cls
 
@@ -694,6 +776,15 @@ def make_handler(accounts):
                 return accounts.rooms_feed(self._token(), max(0, min(after, 2 ** 62)), serve)
             if method == "POST" and name == "rooms/create":
                 return accounts.room_create(self._token(), self._body())
+            d = ROOM_DRIVE_RE.match(name)
+            if d and method == "GET" and d.group(2):
+                return accounts.drive_get(self._token(), d.group(1), d.group(2))
+            if d and method == "GET":
+                try:
+                    after = int((parse_qs(query).get("after") or ["0"])[0])
+                except ValueError:
+                    after = 0
+                return accounts.drive_list(self._token(), d.group(1), max(0, min(after, 2 ** 62)))
             f = ROOM_FILE_RE.match(name)
             if f and method == "GET":
                 return accounts.room_file_get(self._token(), f.group(1), int(f.group(2)))
@@ -706,6 +797,9 @@ def make_handler(accounts):
                 if action == "file":
                     accounts.authed(self._token())
                     return accounts.room_file_put(self._token(), room_id, self._body(ROOM_FILE_MAX + 1024))
+                if action == "drive":
+                    accounts.authed(self._token())
+                    return accounts.drive_put(self._token(), room_id, self._body(ROOM_FILE_MAX + 8192))
                 if action in ("leave", "close"):
                     return getattr(accounts, "room_" + action)(self._token(), room_id)
                 return getattr(accounts, "room_" + action)(self._token(), room_id, self._body())
@@ -736,7 +830,7 @@ def make_handler(accounts):
             try:
                 status, data = self._route(method)
             except ApiError as e:
-                status, data = e.status, {"error": e.message}
+                status, data = e.status, {"error": e.message, **e.extra}
             except Exception as e:  # 내부 오류는 내용 없이
                 print(f"error {type(e).__name__}", file=sys.stderr, flush=True)
                 status, data = 500, {"error": "서버 오류입니다."}

@@ -1,4 +1,4 @@
-# POSCHAT 회원 서버 (2.9.1, 2.9.3 우편함, 2.9.4 공용 작업 공간, 2.9.5 공간 파일)
+# POSCHAT 회원 서버 (2.9.1, 2.9.3 우편함, 2.9.4 공용 작업 공간, 2.9.5 공간 파일, 2.9.6 공유 드라이브)
 
 고급 베타 기능을 여는 선택 회원. `pidstech.com` 서버에서 돕니다.
 
@@ -49,3 +49,10 @@ sudo /usr/bin/python3 -I -c "import sqlite3; s=sqlite3.connect('file:/opt/poscha
 DB를 직접 고칠 때는 `sudo -u poschat-acct`로 연다(root로 열면 -wal·-shm 파일이 root 소유가 되어 서비스가 쓰지 못할 수 있다).
 로그(`journalctl -u poschat-accounts`)에는 이벤트 종류와 사용자 번호만 남습니다(이메일·비밀번호·토큰 없음).
 베타 기능 목록은 `FEATURES`(지금 `["reasoning", "share", "agents", "rooms"]`)로 모든 회원에게 같게 엽니다.
+
+2.9.6 공유 드라이브: `GET rooms/<id>/drive?after=<seq>` → `{entries:[{entry, seq, meta, size, deleted}], more, used, cap}`(바뀐 순, 500개씩),
+`GET rooms/<id>/drive/<entry>` → `{seq, body}`, `POST rooms/<id>/drive {entry, base, meta[, body]}` → `{seq}`(body가 없으면 지우기,
+base가 지금 버전과 다르면 409 `{seq}`). entry는 공간 키로 만든 경로 HMAC, meta(경로·해시·고친 사람)와 body는 암호문. 버전(seq)은 서버 전체에서
+늘어나는 counters('drive'). 공간마다 300MB·20000항목, 서버 전체 2GB, 디스크 여유 1GB. 올리기 시간당 3000회, 읽기 6000회.
+`rooms/feed`의 rooms에 `drive`(그 공간의 마지막 seq)가 있어 앱은 바뀐 때만 목록을 받는다. 공간을 닫으면 CASCADE로 지운다.
+nginx: POST map에 `drive`, rooms location 안의 중첩 location을 `~ ^/api/account/rooms/[A-Za-z0-9_-]+/(file|drive)$`(본문 15MB)로.

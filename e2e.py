@@ -178,6 +178,37 @@ def room_open_file(text, key_b64, room_id):
         raise E2EError("공용 작업 공간의 파일을 열지 못했습니다.") from e
 
 
+def drive_entry(key_b64, room_id, path):
+    """2.9.6 공유 드라이브 항목 id: 공간 키로 만든 경로의 HMAC(서버는 이름을 모르고, 같은 경로는 모든 기기에서 같은 id)."""
+    import hmac
+    digest = hmac.new(_unb64(key_b64), b"poschat-drive-v1:" + str(room_id).encode() + b":" + str(path).encode("utf-8"),
+                      hashlib.sha256).digest()
+    return _b64(digest).rstrip("=")
+
+
+def drive_seal_file(data, key_b64, room_id, entry):
+    """드라이브 파일 내용. 항목 id까지 묶어 잠가 서버가 다른 파일의 내용과 바꿔치지 못하게 한다."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if len(data) > MAX_PLAIN:
+        raise E2EError("올릴 파일이 너무 큽니다.")
+    nonce = os.urandom(12)
+    aad = b"poschat-drive-v1:" + str(room_id).encode() + b":" + str(entry).encode()
+    return _b64(nonce) + "." + _b64(AESGCM(_unb64(key_b64)).encrypt(nonce, bytes(data), aad))
+
+
+def drive_open_file(text, key_b64, room_id, entry):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    try:
+        n, ct = str(text).split(".", 1)
+        aad = b"poschat-drive-v1:" + str(room_id).encode() + b":" + str(entry).encode()
+        return AESGCM(_unb64(key_b64)).decrypt(_unb64(n), _unb64(ct), aad)
+    except (InvalidTag, ValueError, TypeError) as e:
+        raise E2EError("공유 드라이브의 파일을 열지 못했습니다.") from e
+
+
 def selfcheck():
     """설치본 점검(main.selftest): X25519·HKDF·AES-GCM이 묶였는지 봉인하고 열어 본다(비밀번호 잠금은 빼고)."""
     try:
@@ -190,6 +221,8 @@ def selfcheck():
         key = new_room_key()      # 2.9.4 공용 작업 공간
         ok = ok and room_open(room_seal({"t": "방"}, key, "selfcheck-room-id"), key, "selfcheck-room-id") == {"t": "방"}
         ok = ok and room_open_file(room_seal_file(b"\x89PNG", key, "r"), key, "r") == b"\x89PNG"
+        entry = drive_entry(key, "r", "결과/a.png")       # 2.9.6 공유 드라이브
+        ok = ok and len(entry) == 43 and drive_open_file(drive_seal_file(b"x", key, "r", entry), key, "r", entry) == b"x"
         return "OK" if ok else "FAIL roundtrip"
     except Exception as e:
         return f"FAIL {type(e).__name__}: {e}"

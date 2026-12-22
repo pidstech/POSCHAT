@@ -24,7 +24,10 @@ _lock = threading.Lock()
 
 
 class AccountError(Exception):
-    pass
+    def __init__(self, message, status=None, data=None):
+        super().__init__(message)
+        self.status = status
+        self.data = data or {}
 
 
 def _secret():
@@ -49,8 +52,9 @@ def _request(method, name, body=None, token=None, timeout=TIMEOUT):
         data = {}
     if r.status_code >= 400:
         if r.status_code == 429 and not data.get("error"):    # nginx 속도 제한(본문이 JSON이 아님)
-            raise AccountError("요청이 너무 잦습니다. 잠시 뒤 다시 시도하세요.")
-        raise AccountError(str(data.get("error") or f"회원 서버 오류 {r.status_code}"))
+            raise AccountError("요청이 너무 잦습니다. 잠시 뒤 다시 시도하세요.", 429)
+        raise AccountError(str(data.get("error") or f"회원 서버 오류 {r.status_code}"), r.status_code,
+                           data if isinstance(data, dict) else {})
     return r.status_code, data
 
 
@@ -309,6 +313,23 @@ def room_file_get(room_id, file_id):
 
 def room_file_put(room_id, body):
     return _request("POST", f"rooms/{room_id}/file", {"body": body}, _token(), timeout=FILE_TIMEOUT)[1]["id"]
+
+
+def drive_list(room_id, after):
+    """2.9.6 공유 드라이브: after 뒤에 바뀐 항목들."""
+    return _request("GET", f"rooms/{room_id}/drive?after={int(after)}", token=_token())[1]
+
+
+def drive_get(room_id, entry):
+    return _request("GET", f"rooms/{room_id}/drive/{entry}", token=_token(), timeout=FILE_TIMEOUT)[1]
+
+
+def drive_put(room_id, entry, base, meta, body=None):
+    """올리기(body) 또는 지우기(body 없음). 그 사이 다른 사람이 바꿨으면 AccountError(status=409, data={"seq"})."""
+    payload = {"entry": entry, "base": int(base), "meta": meta}
+    if body is not None:
+        payload["body"] = body
+    return _request("POST", f"rooms/{room_id}/drive", payload, _token(), timeout=FILE_TIMEOUT)[1]["seq"]
 
 
 def room_call(room_id, action, body=None):

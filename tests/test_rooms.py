@@ -169,6 +169,58 @@ class RoomServerTests(unittest.TestCase):
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_files")[0]["n"], 0)
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_file_seen")[0]["n"], 0)
 
+    def test_shared_drive_versions_caps_and_cleanup(self):
+        a, b, c = self.member("a@example.com"), self.member("b@example.com"), self.member("c@example.com")
+        rid = self.room(a)
+        self.acc.room_invite(a, rid, {"email": "b@example.com", "wrapped": SEALED})
+        e1, e2 = "a" * 43, "b" * 43
+        s1 = self.acc.drive_put(b, rid, {"entry": e1, "base": 0, "meta": SEALED, "body": "x" * 100})[1]["seq"]
+        with self.assertRaises(acc.ApiError) as e:
+            self.acc.drive_put(a, rid, {"entry": e1, "base": 0, "meta": SEALED, "body": "y" * 100})   # 새 파일인 줄 알았다
+        self.assertEqual((e.exception.status, e.exception.extra), (409, {"seq": s1}))
+        s2 = self.acc.drive_put(a, rid, {"entry": e1, "base": s1, "meta": SEALED, "body": "y" * 100})[1]["seq"]
+        self.assertGreater(s2, s1)
+        self.assertEqual(self.acc.drive_get(b, rid, e1)[1], {"seq": s2, "body": "y" * 100})
+        s3 = self.acc.drive_put(b, rid, {"entry": e1, "base": s2, "meta": SEALED})[1]["seq"]     # 지우기
+        with self.assertRaises(acc.ApiError) as e:
+            self.acc.drive_get(a, rid, e1)
+        self.assertEqual(e.exception.status, 404)
+        listed = self.acc.drive_list(a, rid, 0)[1]
+        self.assertEqual([(x["entry"], x["seq"], x["deleted"]) for x in listed["entries"]], [(e1, s3, True)])
+        self.assertEqual(listed["used"], 0)
+        self.assertEqual(self.acc.drive_list(a, rid, s3)[1]["entries"], [])
+        for who, call in ((c, lambda u: self.acc.drive_list(u, rid, 0)), (c, lambda u: self.acc.drive_get(u, rid, e1)),
+                          (c, lambda u: self.acc.drive_put(u, rid, {"entry": e2, "base": 0, "meta": SEALED, "body": "z" * 20}))):
+            with self.assertRaises(acc.ApiError) as e:
+                call(who)                                                 # 밖의 사람은 보지도 쓰지도 못한다
+            self.assertEqual(e.exception.status, 404)
+        for bad in ({"entry": "../x", "base": 0, "meta": SEALED}, {"entry": e2, "base": -1, "meta": SEALED},
+                    {"entry": e2, "base": "0", "meta": SEALED}, {"entry": e2, "base": 0, "meta": SEALED, "body": "x" * 3}):
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.drive_put(a, rid, bad)
+            self.assertEqual(e.exception.status, 400)
+        with patch.object(acc, "ROOM_DRIVE_BYTES", 150):
+            self.acc.drive_put(a, rid, {"entry": e2, "base": 0, "meta": SEALED, "body": "z" * 100})
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.drive_put(a, rid, {"entry": "c" * 43, "base": 0, "meta": SEALED, "body": "z" * 100})
+            self.assertEqual(e.exception.status, 413)
+            s = self.acc.drive_list(a, rid, 0)[1]["entries"][-1]["seq"]
+            self.acc.drive_put(a, rid, {"entry": e2, "base": s, "meta": SEALED, "body": "w" * 120})   # 바꾸기는 차이만 센다
+        with patch.object(acc, "ROOM_DRIVE_TOTAL", 10):
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.drive_put(a, rid, {"entry": "d" * 43, "base": 0, "meta": SEALED, "body": "z" * 100})
+            self.assertEqual(e.exception.status, 507)
+        with patch.object(acc.Accounts, "_disk_free", lambda self_: acc.DISK_RESERVE):
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.drive_put(a, rid, {"entry": "d" * 43, "base": 0, "meta": SEALED, "body": "z" * 100})
+            self.assertEqual(e.exception.status, 507)
+        with patch.object(acc, "ROOM_DRIVE_ENTRIES", 2):
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.drive_put(a, rid, {"entry": "f" * 43, "base": 0, "meta": SEALED})
+            self.assertEqual(e.exception.status, 413)
+        self.acc.room_close(a, rid)                                        # 공간을 닫으면 드라이브도 지운다
+        self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_drive")[0]["n"], 0)
+
     def test_http_routes(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), acc.make_handler(self.acc))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -209,12 +261,31 @@ class RoomServerTests(unittest.TestCase):
             self.assertEqual(call(f"rooms/{rid}/file/{res['id']}", token=b)[0], 404)  # 모두 받아 지웠다
             self.assertEqual(call(f"rooms/{rid}/file/abc", token=a)[0], 404)
             self.assertEqual(call(f"rooms/{rid}/file", raw=b"x" * 50_000)[0], 401)
+            entry = "e" * 43                                       # 2.9.6 공유 드라이브
+            status, res = call(f"rooms/{rid}/drive", {"entry": entry, "base": 0, "meta": SEALED, "body": "d" * 3_000_000}, b)
+            self.assertEqual(status, 200, res)
+            status, lst = call(f"rooms/{rid}/drive?after=0", token=a)
+            self.assertEqual((status, [e["entry"] for e in lst["entries"]]), (200, [entry]))
+            status, got = call(f"rooms/{rid}/drive/{entry}", token=a)
+            self.assertEqual((status, got["seq"], len(got["body"])), (200, res["seq"], 3_000_000))
+            status, err = call(f"rooms/{rid}/drive", {"entry": entry, "base": 0, "meta": SEALED, "body": "x" * 100}, a)
+            self.assertEqual((status, err["seq"]), (409, res["seq"]))          # 알던 버전이 아니다
+            self.assertEqual(call(f"rooms/{rid}/drive?after=abc", token=a)[0], 200)
+            self.assertEqual(call(f"rooms/{rid}/drive/bad!", token=a)[0], 404)
+            self.assertEqual(call(f"rooms/{rid}/drive", raw=b"x" * 50_000)[0], 401)
+            feed = call("rooms/feed?after=0", token=a)[1]
+            self.assertEqual(feed["rooms"][rid]["drive"], res["seq"])
             self.assertEqual(call(f"rooms/{rid}/close", {}, b)[0], 403)
             self.assertEqual(call(f"rooms/{rid}/nope", {}, a)[0], 404)
             self.assertEqual(call(f"rooms/{rid}/close", {}, a)[0], 200)
         finally:
             server.shutdown()
             server.server_close()
+
+
+def storage_new_thread():
+    import storage
+    return storage.new_thread()["id"]
 
 
 class RoomFlowTests(unittest.TestCase):
@@ -233,9 +304,12 @@ class RoomFlowTests(unittest.TestCase):
         data_dir = self.isolation.__enter__()
         self.tmp = tempfile.TemporaryDirectory()
         import main
+        import storage
         self.patches = [patch.dict(acc.SCRYPT, FAST), patch.dict(e2e.SCRYPT, FAST),
+                        patch.object(storage, "SESSIONS_DIR", Path(data_dir) / "sessions"),   # 공간 폴더도 임시 폴더에
                         patch.object(rooms.RoomHub, "start", lambda self: None),   # 동기화는 시험이 직접 부른다
-                        patch.object(main.Agent, "run", lambda *a, **k: "답했습니다")]   # 실제 API는 부르지 않는다
+                        patch.object(main.Agent, "run", lambda *a, **k: "답했습니다"),   # 실제 API는 부르지 않는다
+                        patch("room_drive.SETTLE", 0)]                    # 방금 쓴 파일도 바로 올린다
         for p in self.patches:
             p.start()
         acc._DUMMY = None
@@ -617,7 +691,7 @@ class RoomFlowTests(unittest.TestCase):
             (out / "report.md").write_text("# 보고서\n평균 1.5", encoding="utf-8")
             (out / "plot.png").write_bytes(self.PNG)
             (out / "bundle.zip").write_bytes(b"PK\x03\x04" + b"\x00" * 100)
-            (Path(self_.workspace) / "받은 파일" / "data.csv").write_text("고친 것", encoding="utf-8")   # 받은 파일은 다시 안 보냄
+            (Path(self_.workspace) / "받은 파일" / "data.csv").write_text("고친 것", encoding="utf-8")   # 공유 드라이브: 고친 것도 모두에게
             return "정리했습니다. 결과 폴더를 보세요."
         with patch.object(main.Agent, "run", fake_run):
             r = self.bridge.send(member_thread, "", True, [img, doc])            # 글 없이 파일만도 된다
@@ -630,26 +704,28 @@ class RoomFlowTests(unittest.TestCase):
         self.assertEqual(seen["ws"], str(mine))
         self.assertTrue((mine / "받은 파일" / "chart.png").is_file())
         mine_answer = self.answered(member_thread)[-1]
-        self.assertEqual(sorted(a["name"] for a in mine_answer["attachments"]), ["plot.png", "report.md"])
+        self.assertEqual(sorted(a["name"] for a in mine_answer["attachments"]), ["data.csv", "plot.png", "report.md"])
         raw = sqlite3.connect(os.path.join(self.tmp.name, "a.sqlite3"))
-        blobs = " ".join(r[0] for r in raw.execute("SELECT body FROM room_files"))
+        blobs = " ".join(r[0] + (r[1] or "") for r in raw.execute("SELECT meta, body FROM room_drive"))
         raw.close()
-        self.assertNotIn("x,y", blobs)                                       # 서버에는 암호문만
+        self.assertNotIn("x,y", blobs)                                       # 서버에는 암호문만(이름도)
+        self.assertNotIn("data.csv", blobs)
 
         # 호스트 a: b가 보낸 파일·b의 에이전트 결과가 a의 폴더에도 같은 구조로 오고, a의 에이전트는 돌지 않는다
         self.as_("a@example.com")
         self.assertEqual(self.sync_counting(hub), [])
         folder = storage.session_dir(host_thread)
-        self.assertEqual((folder / "받은 파일" / "data.csv").read_text(encoding="utf-8"), "x,y\n1,2\n")
+        self.assertEqual((folder / "받은 파일" / "data.csv").read_text(encoding="utf-8"), "고친 것")   # 최신본
         self.assertTrue((folder / "받은 파일" / "chart.png").is_file())
         self.assertEqual((folder / "결과" / "report.md").read_text(encoding="utf-8"), "# 보고서\n평균 1.5")
         self.assertTrue((folder / "결과" / "bundle.zip").is_file())
         users = [m for m in storage.load_thread(host_thread)["messages"] if m["role"] == "user"]
-        self.assertEqual([a["name"] for a in users[-1]["attachments"]], ["chart.png", "data.csv"])
         got = self.answered(host_thread)[-1]
         self.assertEqual(got["room_from"], "b@example.com")
-        self.assertEqual(sorted(a["name"] for a in got["attachments"]), ["plot.png", "report.md"])
-        self.assertIn("📁 폴더에 저장: 결과/bundle.zip", got["content"])
+        self.assertEqual(sorted(a["name"] for a in got["attachments"]), ["data.csv", "plot.png", "report.md"])
+        self.assertIn("📁 공유 드라이브: 결과/bundle.zip", got["content"])
+        self.assertEqual(sorted(a["name"] for a in users[-1]["attachments"]), ["chart.png"])   # 보낸 뒤 바뀐 csv는 첨부 대신 안내
+        self.assertIn("data.csv' — 그 뒤 다시 바뀌었습니다", users[-1]["content"])
 
         # a가 이어서 일하면 a의 에이전트는 a의 폴더(b의 결과가 이미 있다)에서 일하고, 새로 만든 것만 보낸다
         def fake_run2(self_, history, task, forced=None, attached=()):
@@ -667,6 +743,163 @@ class RoomFlowTests(unittest.TestCase):
             self.assertTrue(self.bridge.room_open_folder(member_thread)["ok"])
             self.assertFalse(self.bridge.room_open_folder(storage.new_thread()["id"])["ok"])
         self.assertEqual(opened, [str(mine)])
+
+    # ---- 2.9.6 공유 드라이브 ----
+
+    def folder(self, thread_id):
+        import storage
+        return storage.session_dir(thread_id)
+
+    def test_shared_drive_is_the_same_for_everyone(self):
+        import storage
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        a_dir = self.folder(host_thread)
+        (a_dir / "자료").mkdir()
+        (a_dir / "자료" / "계획.md").write_text("1단계", encoding="utf-8")   # 사람이 직접 만든 파일도
+        (a_dir / "자료" / "지울것.txt").write_text("x", encoding="utf-8")
+        (a_dir / ".hidden").write_text("비밀", encoding="utf-8")            # 숨김 파일·의존성 폴더는 공유하지 않는다
+        (a_dir / "node_modules").mkdir()
+        (a_dir / "node_modules" / "big.js").write_text("x", encoding="utf-8")
+        hub.sync()
+        raw = sqlite3.connect(os.path.join(self.tmp.name, "a.sqlite3"))
+        stored = " ".join(r[0] + (r[1] or "") for r in raw.execute("SELECT meta, body FROM room_drive"))
+        raw.close()
+        self.assertNotIn("계획", stored)
+        self.assertNotIn("1단계", stored)
+
+        self.as_("b@example.com")
+        hub.sync()
+        b_dir = self.folder(member_thread)
+        self.assertEqual((b_dir / "자료" / "계획.md").read_text(encoding="utf-8"), "1단계")
+        self.assertFalse((b_dir / ".hidden").exists())
+        self.assertFalse((b_dir / "node_modules").exists())
+        listed = self.bridge.room_drive(member_thread)
+        self.assertTrue(listed["ok"], listed)
+        self.assertEqual({f["path"]: f["by"] for f in listed["files"] if f["path"].startswith("자료/")},
+                         {"자료/계획.md": "a@example.com", "자료/지울것.txt": "a@example.com"})
+        (b_dir / "자료" / "계획.md").write_text("1단계\n2단계", encoding="utf-8")      # b가 고치고 지운다
+        self.assertTrue(self.bridge.room_drive_delete(member_thread, "자료/지울것.txt")["ok"])
+        hub.sync()
+
+        self.as_("a@example.com")
+        hub.sync()
+        self.assertEqual((a_dir / "자료" / "계획.md").read_text(encoding="utf-8"), "1단계\n2단계")
+        self.assertFalse((a_dir / "자료" / "지울것.txt").exists())
+
+        # 나중에 들어온 c는 지금 드라이브 내용을 그대로 받는다(지운 파일은 없이)
+        self.auth("logout", "")
+        self.auth("signup", "c@example.com")
+        self.as_("a@example.com")
+        self.assertTrue(self.bridge.room_invite(rid, "c@example.com")["ok"])
+        self.as_("c@example.com")
+        hub.sync()
+        c_thread = self.bridge.rooms_status()["rooms"][0]["thread_id"]
+        c_dir = self.folder(c_thread)
+        self.assertEqual((c_dir / "자료" / "계획.md").read_text(encoding="utf-8"), "1단계\n2단계")
+        self.assertFalse((c_dir / "자료" / "지울것.txt").exists())
+        self.assertTrue(storage.load_thread(c_thread)["room"])
+
+    def test_drive_conflicts_keep_both_versions(self):
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        a_dir = self.folder(host_thread)
+        (a_dir / "보고서.md").write_text("처음", encoding="utf-8")
+        hub.sync()
+        self.as_("b@example.com")
+        hub.sync()
+        b_dir = self.folder(member_thread)
+        self.as_("a@example.com")
+        (a_dir / "보고서.md").write_text("a가 고침", encoding="utf-8")
+        hub.sync()
+        self.as_("b@example.com")
+        (b_dir / "보고서.md").write_text("b가 고침", encoding="utf-8")      # 받기 전에 b도 고쳤다
+        hub.sync()
+        self.assertEqual((b_dir / "보고서.md").read_text(encoding="utf-8"), "a가 고침")
+        copies = [p for p in b_dir.iterdir() if p.name.startswith("보고서 (충돌 b")]
+        self.assertEqual(len(copies), 1, list(b_dir.iterdir()))
+        self.assertEqual(copies[0].read_text(encoding="utf-8"), "b가 고침")
+        self.as_("a@example.com")
+        hub.sync()
+        self.assertEqual((a_dir / copies[0].name).read_text(encoding="utf-8"), "b가 고침")   # 충돌 사본도 모두에게
+
+    def test_drive_safety_and_limits(self):
+        import account
+        import e2e
+        import room_drive
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        a_dir = self.folder(host_thread)
+        for i in range(5):
+            (a_dir / f"f{i}.txt").write_text(str(i), encoding="utf-8")
+        hub.sync()
+        with patch("room_drive.MASS_DELETE", 2):            # 한꺼번에 많이 사라지면 지운 것으로 퍼뜨리지 않고 되살린다
+            for i in range(5):
+                (a_dir / f"f{i}.txt").unlink()
+            hub.sync()
+        self.assertEqual(sorted(p.name for p in a_dir.glob("f*.txt")), [f"f{i}.txt" for i in range(5)])
+        with patch("room_drive.FILE_BYTES", 10):             # 너무 큰 파일은 내 PC에만, 패널에 까닭
+            (a_dir / "big.bin").write_bytes(b"x" * 50)
+            hub.sync()
+            listed = {f["path"]: f for f in self.bridge.room_drive(host_thread)["files"]}
+        self.assertEqual(listed["big.bin"]["status"], "error")
+        self.assertIn("공유하지 않았습니다", listed["big.bin"]["reason"])
+        (a_dir / "big.bin").unlink()
+        with patch.object(acc, "ROOM_DRIVE_BYTES", 10):      # 드라이브가 가득 찼다
+            (a_dir / "more.txt").write_text("y" * 100, encoding="utf-8")
+            hub.sync()
+            listed = {f["path"]: f for f in self.bridge.room_drive(host_thread)["files"]}
+        self.assertIn("가득 찼습니다", listed["more.txt"]["reason"])
+        key = hub.keys[rid]                                  # 조작된 항목: 경로와 id가 맞지 않거나 폴더 밖 경로
+        for path in ("../../밖.txt", "ok.txt"):
+            entry = e2e.drive_entry(key, rid, "다른.txt")
+            meta = e2e.room_seal({"path": path, "sha": "0", "size": 1}, key, rid)
+            account.drive_put(rid, entry, 0, meta, e2e.drive_seal_file(b"x", key, rid, entry)) if path == "ok.txt" else None
+        bad_entry = e2e.drive_entry(key, rid, "../../밖.txt")
+        account.drive_put(rid, bad_entry, 0, e2e.room_seal({"path": "../../밖.txt", "sha": "0", "size": 1}, key, rid),
+                          e2e.drive_seal_file(b"x", key, rid, bad_entry))
+        self.as_("b@example.com")
+        hub.sync()
+        b_dir = self.folder(member_thread)
+        self.assertFalse((b_dir / "ok.txt").exists())
+        self.assertFalse((b_dir.parent.parent / "밖.txt").exists())
+        self.assertEqual(len(list(b_dir.glob("f*.txt"))), 5)
+        r = self.bridge.room_drive_open(member_thread, "../../../etc/passwd")
+        self.assertFalse(r["ok"])
+        self.assertFalse(room_drive.valid("a/../b"))
+        self.assertTrue(room_drive.valid("자료/그림 1.png"))
+
+    def test_drive_upload_and_open_from_panel(self):
+        import base64
+        import main
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        data = b"hello drive" * 100
+        b64 = base64.b64encode(data).decode()
+        r1 = self.bridge.room_drive_upload(host_thread, "up12345678", "자료", "메모.txt", 0, b64[:400], False)
+        self.assertTrue(r1["ok"], r1)
+        r2 = self.bridge.room_drive_upload(host_thread, "up12345678", "자료", "메모.txt", 300, b64[400:], True)
+        self.assertTrue(r2["ok"], r2)
+        self.assertEqual(r2["path"], "자료/메모.txt")
+        again = self.bridge.room_drive_upload(host_thread, "up87654321", "자료", "메모.txt", 0, b64, True)
+        self.assertEqual(again["path"], "자료/메모 (2).txt")                  # 같은 이름은 덮어쓰지 않는다
+        self.assertFalse(self.bridge.room_drive_upload(host_thread, "../evil", "", "x", 0, b64, True)["ok"])
+        self.assertFalse(self.bridge.room_drive_upload(host_thread, "up00000000", "", "x", 5, b64, True)["ok"])
+        listed = {f["path"]: f for f in self.bridge.room_drive(host_thread, True)["files"]}
+        self.assertEqual(listed["자료/메모.txt"]["status"], "synced")
+        opened = []
+        with patch.object(main, "open_path", lambda p: opened.append(p)):
+            self.assertTrue(self.bridge.room_drive_open(host_thread, "자료/메모.txt")["ok"])
+            self.assertTrue(self.bridge.room_drive_reveal(host_thread, "자료/메모.txt")["ok"])
+            self.assertTrue(self.bridge.room_drive_open(host_thread, "")["ok"])
+        self.assertTrue(opened[0].endswith("메모.txt"))
+        self.assertTrue(opened[1].endswith("자료"))
+        self.assertTrue(self.bridge.room_drive_delete(host_thread, "자료")["ok"])        # 폴더째 지우기
+        self.assertFalse(self.bridge.room_drive_delete(host_thread, "")["ok"])
+        self.as_("b@example.com")
+        hub.sync()
+        self.assertFalse((self.folder(member_thread) / "자료").exists())
+        self.assertFalse(self.bridge.room_drive(storage_new_thread())["ok"])
 
     def test_hostile_file_messages_are_contained(self):
         import account
@@ -705,7 +938,7 @@ class RoomFlowTests(unittest.TestCase):
         self.assertIn("10개", r["error"])
         r = self.bridge.room_post(host_thread, "", ["0" * 32])
         self.assertFalse(r["ok"])
-        with patch("rooms.FILE_BYTES", 3):
+        with patch("room_drive.FILE_BYTES", 3):
             r = self.bridge.room_post(host_thread, "", [self.attach("big.txt", b"abcdef")])
         self.assertIn("너무 큽니다", r["error"])
         self.assertTrue(self.bridge.room_post(host_thread, "파일 없이")["ok"])
