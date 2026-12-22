@@ -1,4 +1,4 @@
-# POSCHAT 회원 서버 (2.9.1, 2.9.3 우편함, 2.9.4 공용 작업 공간)
+# POSCHAT 회원 서버 (2.9.1, 2.9.3 우편함, 2.9.4 공용 작업 공간, 2.9.5 공간 파일)
 
 고급 베타 기능을 여는 선택 회원. `pidstech.com` 서버에서 돕니다.
 
@@ -26,6 +26,10 @@ nginx: POST 허용 map에 `keys|lookup|send|inbox/[0-9]+/delete`를 더하고, �
 상한: 공간당 20명, 호스트당 20개, 공간당 최근 2000개·30일, 글 시간당 600회, 관리 시간당 120회. 호스트가 탈퇴하면 공간째 지운다(ON DELETE CASCADE).
 nginx: POST 허용 map에 `rooms/create|rooms/[A-Za-z0-9_-]+/(invite|remove|leave|close|meta|post)`를 더하고,
 `location ^~ /api/account/rooms`는 `zone=poschat_room`(IP당 분당 600회, burst 100 — 화면에 연 공간은 3초마다 받으므로 학교 NAT 뒤 여러 명), 본문 300KB.
+
+2.9.5: 참가자마다 자기 에이전트를 쓰므로 `kind: agent`·`notice`도 누구나(참가자) 자기 이름으로 올린다(쓴 사람이 크레딧 부담). 공간 파일: `POST rooms/<id>/file {body}`(참가자, 공간 키로 잠근 암호문 14MB까지 — 원본 10MB) → `{id}`, `GET rooms/<id>/file/<n>` → `{body}`(참가자만).
+이름·종류·해시는 메시지(암호문) 안에만 있다. 지금 참가자가 모두 받으면 바로 지우고, 아니어도 7일 뒤 지운다. 공간마다 150MB, 서버 전체 800MB,
+디스크 여유 1GB 아래면 받지 않는다(507). 올리기 시간당 200회. nginx: POST map에 `file`, rooms location 안에 `location ~ /file$`(본문 15MB).
 
 배포·갱신:
 

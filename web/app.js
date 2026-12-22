@@ -413,7 +413,7 @@ function renderThreadModel() {
   const picker = $("#thread-model-picker");
   if (!select || !picker) return;
   const mode = S.config.api_mode || "chat_completions";
-  // 2.9.4 공용 작업 공간: 참가자는 호스트의 에이전트를 쓰므로 모델·추론·에이전트 토글이 없다(호스트는 모델만)
+  // 2.9.4 공용 작업 공간: 늘 에이전트(토글 없음). 2.9.5: 각자 자기 에이전트라 참가자도 모델·추론을 고른다
   const room = S.thread && S.thread.room;
   $("#topbar").classList.toggle("in-room", !!room);
   $("#topbar").classList.toggle("room-member", !!room && room.role !== "host");
@@ -581,6 +581,7 @@ function messageNode(msg) {
       h("div", { class: "body" },
         fromOther ? h("div", { class: "room-from" }, `${msg.room_from}의 에이전트`) : null,
         window.renderWithArtifacts ? renderWithArtifacts(msg.content) : renderMarkdown(msg.content),   // 2.7 아티팩트 카드
+        msg.attachments && msg.attachments.length ? attachmentList(msg.attachments) : null,   // 2.9.5 공용 작업 공간의 결과 파일
         route,
         h("div", { class: "msg-actions" },
           h("button", { title: "복사", html: ICONS.copy, onclick: () => copyText(msg.content) }),
@@ -999,14 +1000,13 @@ async function send() {
   }
   hideSlash();
   const sentId = S.currentId;
-  if (S.thread && S.thread.room) {   // 2.9.4 공용 작업 공간: 방으로 보낸다(글만)
-    if (!text) return toast("공용 작업 공간에는 글만 보냅니다");
+  if (S.thread && S.thread.room) {   // 2.9.4 공용 작업 공간: 방으로 보낸다(2.9.5 파일·이미지 포함)
     if (S.roomSending) return;       // 두 번 눌러 같은 글이 두 번 가지 않게
-    if (ready.length) toast("공용 작업 공간에는 글만 보냅니다(첨부 파일은 빠집니다)");
     S.roomSending = true;
+    if (ready.length) toast(`파일 ${ready.length}개를 암호화해 보내는 중...`);
     let r;
     try {
-      r = await api().room_post(sentId, text);
+      r = await api().room_post(sentId, text, ready.map((a) => a.id));
     } catch (e) {
       r = { ok: false, error: "보내지 못했습니다. 연결을 확인하세요" };
     } finally {
@@ -1014,10 +1014,14 @@ async function send() {
     }
     if (!r.ok) {
       if (S.currentId === sentId) openThread(sentId, false);   // 닫힌 공간이면 띠를 바로 바꾼다
-      return toast(r.error || "보내지 못했습니다");
+      toast(r.error || "보내지 못했습니다");
+      if (r.need_key) showSettings();     // 2.9.5: 내 메시지는 내 API 키로 답한다
+      return;
     }
     input.value = "";
     autoresize();
+    S.attach = S.attach.filter((a) => !ready.includes(a));
+    renderTray();
     if (S.currentId === sentId && S.thread && !S.thread.messages.some((m) => m.id === r.message.id)) {
       S.thread.messages.push(r.message);
       appendMessage(r.message);

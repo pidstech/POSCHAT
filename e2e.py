@@ -156,6 +156,28 @@ def room_open(text, key_b64, room_id):
         raise E2EError("공용 작업 공간의 메시지를 열지 못했습니다.") from e
 
 
+def room_seal_file(data, key_b64, room_id):
+    """2.9.5 공용 작업 공간의 파일(바이트). 이미지·문서는 이미 압축된 경우가 많아 그대로 잠근다."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if len(data) > MAX_PLAIN:
+        raise E2EError("보낼 파일이 너무 큽니다.")
+    nonce = os.urandom(12)
+    ct = AESGCM(_unb64(key_b64)).encrypt(nonce, bytes(data), b"poschat-room-file-v1:" + str(room_id).encode())
+    return _b64(nonce) + "." + _b64(ct)
+
+
+def room_open_file(text, key_b64, room_id):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    try:
+        n, ct = str(text).split(".", 1)
+        return AESGCM(_unb64(key_b64)).decrypt(_unb64(n), _unb64(ct), b"poschat-room-file-v1:" + str(room_id).encode())
+    except (InvalidTag, ValueError, TypeError) as e:
+        raise E2EError("공용 작업 공간의 파일을 열지 못했습니다.") from e
+
+
 def selfcheck():
     """설치본 점검(main.selftest): X25519·HKDF·AES-GCM이 묶였는지 봉인하고 열어 본다(비밀번호 잠금은 빼고)."""
     try:
@@ -167,6 +189,7 @@ def selfcheck():
         ok = open_sealed(seal({"t": "ok"}, public_of(_b64(raw))), _b64(raw)) == {"t": "ok"}
         key = new_room_key()      # 2.9.4 공용 작업 공간
         ok = ok and room_open(room_seal({"t": "방"}, key, "selfcheck-room-id"), key, "selfcheck-room-id") == {"t": "방"}
+        ok = ok and room_open_file(room_seal_file(b"\x89PNG", key, "r"), key, "r") == b"\x89PNG"
         return "OK" if ok else "FAIL roundtrip"
     except Exception as e:
         return f"FAIL {type(e).__name__}: {e}"

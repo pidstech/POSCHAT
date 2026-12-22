@@ -17,6 +17,7 @@ TOKEN_KEY = "account:token"
 MAIL_MAX = 4 * 1024 * 1024                # 서버의 MAX_MAIL_BODY와 같다
 PRIVATE_KEY = "account:e2e_private"     # 2.9.3 우편 암호 개인키(이 기기의 보안 저장소에만)
 TIMEOUT = 15
+FILE_TIMEOUT = 120      # 2.9.5 공용 작업 공간 파일(10MB까지)
 RECHECK_SECONDS = 6 * 3600
 EFFORTS = ("low", "medium", "high", "max")     # 화면: 빠르게·보통·깊게·최대
 _lock = threading.Lock()
@@ -31,14 +32,14 @@ def _secret():
     return secret_store
 
 
-def _request(method, name, body=None, token=None):
+def _request(method, name, body=None, token=None, timeout=TIMEOUT):
     import requests
 
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
-        r = requests.request(method, BASE_URL + name, json=body, headers=headers, timeout=TIMEOUT,
+        r = requests.request(method, BASE_URL + name, json=body, headers=headers, timeout=timeout,
                              allow_redirects=False)
     except requests.RequestException as e:
         raise AccountError(f"회원 서버에 연결하지 못했습니다: {type(e).__name__}") from e
@@ -299,6 +300,15 @@ def rooms_feed(after, serve=()):
     if serve:
         query += "&serve=" + ",".join(serve)
     return _request("GET", query, token=_token())[1]
+
+
+def room_file_get(room_id, file_id):
+    """2.9.5: 공용 작업 공간의 파일 암호문."""
+    return _request("GET", f"rooms/{room_id}/file/{int(file_id)}", token=_token(), timeout=FILE_TIMEOUT)[1]["body"]
+
+
+def room_file_put(room_id, body):
+    return _request("POST", f"rooms/{room_id}/file", {"body": body}, _token(), timeout=FILE_TIMEOUT)[1]["id"]
 
 
 def room_call(room_id, action, body=None):

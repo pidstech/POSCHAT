@@ -37,7 +37,8 @@ EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,185}\.[A-Za-z]{2,24}$")
 PW_MIN, PW_MAX = 10, 200
 LOCK_AFTER, LOCK_SECONDS = 10, 15 * 60
 LIMITS = {"signup": (5, 3600), "login": (20, 15 * 60), "delete": (10, 15 * 60),
-          "lookup": (120, 3600), "send": (60, 3600), "room_post": (600, 3600), "room_admin": (120, 3600)}
+          "lookup": (120, 3600), "send": (60, 3600), "room_post": (600, 3600), "room_admin": (120, 3600),
+          "room_file": (200, 3600)}
 FEATURES = ["reasoning", "share", "agents", "rooms"]   # 회원 베타(2.9.3 대화 공유·에이전트 우편, 2.9.4 공용 작업 공간)
 # 2.9.3 우편함(대화 공유·에이전트 우편). 서버는 암호문만 보관한다(종단간 암호화: 받는 사람 기기에서만 풀린다).
 MAX_MAIL_BODY = 4 * 1024 * 1024   # 암호문(base64) 한 통
@@ -47,7 +48,8 @@ MAIL_KINDS = ("share", "agent")
 KEY_RE = re.compile(r"^[A-Za-z0-9+/=_-]{16,400}$")
 MAIL_ID_RE = re.compile(r"^inbox/(\d{1,12})(/delete)?$")
 # 2.9.4 공용 작업 공간(여러 회원이 호스트의 에이전트 하나를 함께 쓰는 방). 메시지는 방 키로 종단간 암호화된 글만 보관한다
-ROOM_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/(invite|remove|leave|close|meta|post)$")
+ROOM_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/(invite|remove|leave|close|meta|post|file)$")
+ROOM_FILE_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/file/([0-9]{1,18})$")
 ROOM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,32}$")
 ROOM_KINDS = ("user", "agent", "system")
 ROOM_MAX_BODY = 256 * 1024
@@ -55,6 +57,12 @@ ROOM_MAX_MEMBERS = 20
 ROOM_MAX_HOSTED = 20
 ROOM_MAX_MSGS = 2000
 ROOM_DAYS = 30
+# 2.9.5 공용 작업 공간의 파일: 서버는 잠깐 맡기만 한다(모든 참가자가 받으면 지움, 아니어도 7일). 서버 디스크가 작아 상한을 둔다
+ROOM_FILE_MAX = 14 * 1024 * 1024          # 암호문(base64) — 원본 10MB
+ROOM_FILE_ROOM_BYTES = 150 * 1024 * 1024  # 공간마다 맡아 두는 합계
+ROOM_FILE_TOTAL_BYTES = 800 * 1024 * 1024  # 서버 전체 합계
+ROOM_FILE_DAYS = 7
+DISK_RESERVE = 1024 * 1024 * 1024          # 디스크 여유가 이보다 적으면 파일을 받지 않는다
 ROOM_ONLINE_SECONDS = 40
 GENERIC_LOGIN = "이메일 또는 비밀번호가 올바르지 않습니다."
 
@@ -158,6 +166,13 @@ class Store:
                 sender_email TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, size INTEGER NOT NULL,
                 created INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS room_msgs_room ON room_msgs(room, id);
+            CREATE TABLE IF NOT EXISTS room_files(
+                id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                sender INTEGER NOT NULL, body TEXT NOT NULL, size INTEGER NOT NULL, created INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS room_files_room ON room_files(room);
+            CREATE TABLE IF NOT EXISTS room_file_seen(
+                file INTEGER NOT NULL REFERENCES room_files(id) ON DELETE CASCADE, user_id INTEGER NOT NULL,
+                PRIMARY KEY(file, user_id));
         """)
         try:
             os.chmod(path, 0o600)
@@ -501,12 +516,11 @@ def _room_methods(cls):
     def room_post(self, token, room_id, body):
         user = self.authed(token)
         self.limits.hit("room_post", f"u{user['id']}")
-        room = self._room(user, room_id)
+        self._room(user, room_id)
         kind = body.get("kind")
         if kind not in ROOM_KINDS:
             raise ApiError(400, "잘못된 메시지입니다.")
-        if kind != "user" and room["host"] != user["id"]:
-            raise ApiError(403, "에이전트 답은 호스트만 보낼 수 있습니다.")
+        # 2.9.5: 참가자마다 자기 에이전트를 쓴다(쓴 사람이 크레딧 부담) — 에이전트 답·알림은 누구나 자기 이름으로 보낸다
         data = _sealed_field(body, "body", ROOM_MAX_BODY)
         now = int(self.now())
 
@@ -519,6 +533,54 @@ def _room_methods(cls):
             con.execute("DELETE FROM room_msgs WHERE created < ?", (now - ROOM_DAYS * 86400,))
             return cur.lastrowid
         return 200, {"id": self.store.tx(run)}
+
+    def _disk_free(self):
+        import shutil
+        try:
+            return shutil.disk_usage(os.path.dirname(os.path.abspath(self.store.path))).free
+        except (OSError, AttributeError):
+            return DISK_RESERVE * 10
+
+    def room_file_put(self, token, room_id, body):
+        """참가자가 올린 파일 하나(공간 키로 잠근 암호문). 이름·종류는 메시지 안(암호문)에만 있다."""
+        user = self.authed(token)
+        self.limits.hit("room_file", f"u{user['id']}")
+        self._room(user, room_id)
+        data = _sealed_field(body, "body", ROOM_FILE_MAX)
+        if self._disk_free() - len(data) < DISK_RESERVE:
+            raise ApiError(507, "서버 저장 공간이 부족해 지금은 파일을 보낼 수 없습니다. 잠시 뒤 다시 시도하세요.")
+        now = int(self.now())
+
+        def run(con):
+            con.execute("DELETE FROM room_files WHERE created < ?", (now - ROOM_FILE_DAYS * 86400,))
+            room_total = con.execute("SELECT COALESCE(SUM(size),0) FROM room_files WHERE room=?", (room_id,)).fetchone()[0]
+            if room_total + len(data) > ROOM_FILE_ROOM_BYTES:
+                raise ApiError(413, "이 공간에 아직 받지 않은 파일이 너무 많습니다. 참가자들이 받은 뒤 다시 보내세요.")
+            total = con.execute("SELECT COALESCE(SUM(size),0) FROM room_files").fetchone()[0]
+            if total + len(data) > ROOM_FILE_TOTAL_BYTES:
+                raise ApiError(507, "서버 저장 공간이 부족해 지금은 파일을 보낼 수 없습니다. 잠시 뒤 다시 시도하세요.")
+            cur = con.execute("INSERT INTO room_files(room, sender, body, size, created) VALUES(?,?,?,?,?)",
+                              (room_id, user["id"], data, len(data), now))
+            con.execute("INSERT INTO room_file_seen(file, user_id) VALUES(?,?)", (cur.lastrowid, user["id"]))
+            return cur.lastrowid
+        return 200, {"id": self.store.tx(run)}
+
+    def room_file_get(self, token, room_id, file_id):
+        """참가자만 받는다. 지금 참가자가 모두 받았으면 서버에서 지운다."""
+        user = self.authed(token)
+        self._room(user, room_id)
+
+        def run(con):
+            row = con.execute("SELECT body FROM room_files WHERE id=? AND room=?", (file_id, room_id)).fetchone()
+            if row is None:
+                raise ApiError(404, "파일이 없습니다(이미 지워졌거나 7일이 지났습니다).")
+            con.execute("INSERT OR IGNORE INTO room_file_seen(file, user_id) VALUES(?,?)", (file_id, user["id"]))
+            left = con.execute("SELECT COUNT(*) FROM room_members m WHERE m.room=? AND m.user_id NOT IN "
+                               "(SELECT user_id FROM room_file_seen WHERE file=?)", (room_id, file_id)).fetchone()[0]
+            if left == 0:
+                con.execute("DELETE FROM room_files WHERE id=?", (file_id,))
+            return row[0]
+        return 200, {"body": self.store.tx(run)}
 
     def rooms_list(self, token):
         user = self.authed(token)
@@ -554,7 +616,7 @@ def _room_methods(cls):
                      "rooms": {r["id"]: {"host_online": now - r["host_seen"] < ROOM_ONLINE_SECONDS} for r in rooms}}
 
     for f in (_room, room_create, room_invite, room_remove, room_leave, room_close, room_meta, room_post, rooms_list,
-              rooms_feed):
+              rooms_feed, _disk_free, room_file_put, room_file_get):
         setattr(cls, f.__name__, f)
     return cls
 
@@ -632,12 +694,18 @@ def make_handler(accounts):
                 return accounts.rooms_feed(self._token(), max(0, min(after, 2 ** 62)), serve)
             if method == "POST" and name == "rooms/create":
                 return accounts.room_create(self._token(), self._body())
+            f = ROOM_FILE_RE.match(name)
+            if f and method == "GET":
+                return accounts.room_file_get(self._token(), f.group(1), int(f.group(2)))
             r = ROOM_RE.match(name)
             if r and method == "POST":
                 room_id, action = r.group(1), r.group(2)
                 if action == "post":
                     accounts.authed(self._token())          # 큰 본문은 로그인을 확인한 뒤에만 읽는다
                     return accounts.room_post(self._token(), room_id, self._body(ROOM_MAX_BODY + 1024))
+                if action == "file":
+                    accounts.authed(self._token())
+                    return accounts.room_file_put(self._token(), room_id, self._body(ROOM_FILE_MAX + 1024))
                 if action in ("leave", "close"):
                     return getattr(accounts, "room_" + action)(self._token(), room_id)
                 return getattr(accounts, "room_" + action)(self._token(), room_id, self._body())
