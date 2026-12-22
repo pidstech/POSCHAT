@@ -186,7 +186,8 @@ class RoomHub:
         with self._lock:
             self._check_owner()
             if self._data is None:
-                data = (self._read_whole().get("accounts") or {}).get(self._me())
+                # 2.9.7: _check_owner가 정한 계정(_owner)의 상태를 읽는다(그 사이 계정이 바뀌어도 _data와 _owner가 어긋나지 않게)
+                data = (self._read_whole().get("accounts") or {}).get(self._owner) if self._owner else None
                 if not isinstance(data, dict):
                     # 이 기기에서 이 계정으로 처음: 지난 메시지는 기록으로만 받는다(에이전트가 다시 답하지 않게)
                     data = {"fresh": True}
@@ -478,14 +479,18 @@ class RoomHub:
     def drive(self, rid):
         """이 기기에서 그 공간의 드라이브(공간 폴더가 작업 사본). 키나 대화가 없으면 None."""
         with self._lock:
-            self._check_owner()          # 2.9.7: 계정이 바뀌었으면 이전 계정의 드라이브를 돌려주지 않는다
-            d = self.drives.get(rid)
-            if d is not None:
-                return d
+            # 2.9.7: 계정이 바뀌는 순간에 만들면 새 계정 이름에 이전 계정의 폴더가 붙을 수 있었다(2.9.6 흔들리던 시험의 원인).
+            #  상태(_data)를 읽은 계정(_owner)으로만 만들고, 지금 계정과 다르면 만들지 않는다.
             tid = self._load()["threads"].get(rid)
+            owner = self._owner
+            if not owner or owner != self._me():
+                return None
+            d = self.drives.get(rid)
+            if d is not None and d.me == owner:
+                return d
             if rid not in self.keys or not tid or storage.load_thread(tid) is None:
                 return None
-            d = self.drives[rid] = room_drive.Drive(rid, self.keys[rid], storage.session_dir(tid), self._me())
+            d = self.drives[rid] = room_drive.Drive(rid, self.keys[rid], storage.session_dir(tid), owner)
             return d
 
     def sync_drives(self, only=None):
