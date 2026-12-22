@@ -3,3 +3,5 @@
 -r requirements.txt
 pyinstaller
 pillow; sys_platform == "darwin"
+# sherpa-onnx 1.13.8의 일부 휠(Windows 등)은 sherpa-onnx-core를 따로 받는다. 휠마다 메타데이터가 달라 uv가 놓치므로 직접 적는다
+sherpa-onnx-core==1.13.8
