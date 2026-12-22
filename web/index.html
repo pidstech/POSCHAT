@@ -4,6 +4,10 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
+  <!-- 2.9.7 보안: 깨뜨리지 않는 범위의 CSP. script-src를 좁히지 않는 까닭: 아티팩트 iframe(srcdoc)은 이 문서의 CSP를 물려받아
+       아티팩트의 인라인 스크립트·eval·CDN(jsdelivr·cdnjs)을 함께 허용해야 하고, pywebview 연결(api.js)도 new Function을 쓴다.
+       그래서 여기서는 플러그인 객체·<base> 바꿔치기·폼 전송·외부 프레임만 막는다. -->
+  <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'; form-action 'none'; frame-src 'self' blob: data:">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>POSCHAT</title>
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
@@ -160,5 +164,6 @@
 <script src="mail.js"></script>
 <script src="rooms.js"></script>
 <script src="drive.js"></script>
+<script src="chatgpt.js"></script>
 </body>
 </html>

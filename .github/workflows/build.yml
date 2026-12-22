@@ -32,8 +32,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release != '')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Tag matches version.py
         env:
           TAG: ${{ inputs.release || github.ref_name }}
@@ -48,9 +47,8 @@ jobs:
     # 결과는 사람이 검토할 재료이며 법적 호환성을 확정하지 않는다(docs/license-audit.md).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
 
@@ -62,7 +60,7 @@ jobs:
           python -m pip install -r requirements.txt
           python tools/license_check.py deps --out dependency-licenses.md
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: dependency-licenses
           path: dependency-licenses.md
@@ -70,9 +68,8 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
 
@@ -95,9 +92,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
 
@@ -111,7 +107,7 @@ jobs:
           POSTECH_UI_SHOTS: ${{ runner.temp }}/ui-shots
         run: python -m unittest discover -s tests -p "test_*ui*.py" -v
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:
           name: ui-screenshots
@@ -121,15 +117,14 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       # setup-python은 python.org 빌드(tcl/tk 포함)를 쓰므로 build_installer.py 요구 사항을 만족한다.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt pyinstaller
+        run: python -m pip install --require-hashes -r requirements-release.lock  # 2.9.7 보안: 해시 고정
 
       - name: Prepare code signing certificate
         # 저장소 Secrets에 WINDOWS_SIGN_PFX_BASE64(.pfx를 base64로)와 WINDOWS_SIGN_PASSWORD가 있으면 빌드가 exe에 서명한다.
@@ -236,7 +231,7 @@ jobs:
           if (-not $report.Contains("distribution: store")) { Write-Error "Store판이 Store 모드로 실행되지 않습니다."; exit 1 }
           if (Test-Path (Join-Path $env:RUNNER_TEMP "PostechChat-install\_internal\distribution.txt")) { Write-Error "GitHub판에 distribution.txt가 들어갔습니다."; exit 1 }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: POSCHAT-Setup
           path: |
@@ -253,9 +248,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
 
@@ -272,7 +266,7 @@ jobs:
         timeout-minutes: 3
         run: python tests/browser_spike.py browser-spike-legacy.json --legacy-push
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: always()
         with:
           name: browser-spike-${{ matrix.os }}
@@ -283,15 +277,15 @@ jobs:
     if: ${{ !inputs.skip_macos }}
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
         # pillow: PyInstaller가 PNG 아이콘을 맥 아이콘(.icns)으로 바꿀 때 쓴다
-        run: python -m pip install -r requirements.txt pyinstaller pillow
+        # 2.9.7 보안: 서명되는 설치본에는 해시로 고정한 의존성만 들어간다(requirements-release.lock)
+        run: python -m pip install --require-hashes -r requirements-release.lock
 
       - name: Build
         run: python build_installer.py
@@ -323,7 +317,7 @@ jobs:
           python tools/license_check.py package --python-licenses "$mnt"
           hdiutil detach "$mnt"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: POSCHAT-mac
           path: release/POSCHAT-mac.dmg
@@ -333,9 +327,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
 
@@ -360,7 +353,7 @@ jobs:
           echo "APPIMAGETOOL=$RUNNER_TEMP/appimagetool" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt pyinstaller
+        run: python -m pip install --require-hashes -r requirements-release.lock  # 2.9.7 보안: 해시 고정
 
       - name: Build
         run: python build_installer.py
@@ -403,7 +396,7 @@ jobs:
           test "${status:-0}" = 0
           python -c "import json, sys; r = json.load(open(sys.argv[1])); assert r['ok'] and r['api'] == 'object', r" "$RUNNER_TEMP/window.json"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: POSCHAT-linux
           path: release/POSCHAT-linux-x86_64.AppImage
@@ -420,17 +413,28 @@ jobs:
       (needs.macos.result == 'success' || (inputs.skip_macos && needs.macos.result == 'skipped')) &&
       (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release != ''))
     runs-on: ubuntu-latest
+    # 2.9.7 보안: 서명 키는 'release' 환경 시크릿에만 있다(관리자 승인, main·v* 태그만). docs/security.md
+    environment: release
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      # 2.9.7 보안: 설치 파일 아티팩트만 이름으로 받는다(다른 작업의 아티팩트가 설치 파일을 덮어쓰지 못하게)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
+          name: POSCHAT-Setup
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        if: needs.macos.result == 'success'
+        with:
+          name: POSCHAT-mac
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: POSCHAT-linux
+          path: dist
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
 
@@ -441,7 +445,7 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           TAG: ${{ inputs.release || github.ref_name }}
         run: |
-          python -m pip install requests cryptography
+          python -m pip install --require-hashes -r tools/requirements-sign.lock
           mac=dist/POSCHAT-mac.dmg; [ -f "$mac" ] || mac=   # skip_macos면 맥 파일이 없다
           python tools/update_sign.py sign --tag "$TAG" dist/POSCHAT-Setup.exe $mac dist/POSCHAT-linux-x86_64.AppImage
 

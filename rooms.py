@@ -202,12 +202,17 @@ class RoomHub:
 
     def _save(self, data=None):
         with self._lock:
-            data = self._data if data is None else data
-            if data is None or not self._me():
+            # 2.9.7: 계정이 바뀐 직후 이전 계정의 작업(답 마무리 등)이 저장하면 이전 계정의 상태가 새 계정 이름으로 덮어써졌다
+            #  (그러면 새 계정의 공간 대화·공유 드라이브가 이전 계정의 폴더를 가리켰다). 지금 계정의 상태만, 그 계정 이름으로 저장한다.
+            self._check_owner()
+            if data is not None and data is not self._data:
+                return
+            data = self._data
+            if data is None or not self._owner:
                 return
             whole = self._read_whole()
             whole.setdefault("device", self._device())
-            whole.setdefault("accounts", {})[self._me()] = {k: v for k, v in data.items() if k != "fresh"}
+            whole.setdefault("accounts", {})[self._owner] = {k: v for k, v in data.items() if k != "fresh"}
             try:
                 storage._write_text(self._state_path(), json.dumps(whole, ensure_ascii=False))
             except OSError:
@@ -473,6 +478,7 @@ class RoomHub:
     def drive(self, rid):
         """이 기기에서 그 공간의 드라이브(공간 폴더가 작업 사본). 키나 대화가 없으면 None."""
         with self._lock:
+            self._check_owner()          # 2.9.7: 계정이 바뀌었으면 이전 계정의 드라이브를 돌려주지 않는다
             d = self.drives.get(rid)
             if d is not None:
                 return d

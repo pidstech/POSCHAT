@@ -19,6 +19,7 @@
 - 제한: 한 번 실행에 브라우저 동작 MAX_ACTIONS번, 전체 MAX_SECONDS초, 같은 동작 3번 반복 금지. 사용자가 멈추면 즉시 멈춘다.
 - 이 모듈의 함수는 작업 스레드에서 부른다. backend.read(스크립트)는 UI 스레드를 기다리므로 네이티브 처리기에서 부르지 않는다(B1).
 """
+import ipaddress
 import json
 import re
 import secrets
@@ -256,9 +257,48 @@ def local_host(host):
         ip = _ipv4_loose(host)
         if ip is None:
             return False
-    if getattr(ip, "ipv4_mapped", None):
-        ip = ip.ipv4_mapped
-    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_reserved
+    return blocked_ip(ip)
+
+
+# 2.9.7 보안: 공개(is_global) 주소라도 막을 곳. 클라우드 메타데이터·CGNAT·벤치마크·멀티캐스트 등.
+_BLOCKED_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32", "169.254.0.0/16", "192.0.0.0/24", "198.18.0.0/15",
+    "224.0.0.0/4", "240.0.0.0/4", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8", "100::/64",
+))
+_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+
+
+def blocked_ip(ip):
+    """2.9.7 보안: 에이전트가 가면 안 되는 IP면 True. 공개 인터넷(is_global)이 아니면 모두 막고, 위 목록도 막는다.
+    IPv6 속에 IPv4를 실은 주소(::ffff:a.b.c.d, NAT64 64:ff9b::/96, 6to4 2002::/16, Teredo)는 실린 IPv4로 다시 본다.
+    문자열이 IP 꼴이 아니면 True(모르는 것은 막는다)."""
+    if not isinstance(ip, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+        try:
+            ip = ipaddress.ip_address(str(ip or "").strip("[]").split("%")[0])
+        except ValueError:
+            return True
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            return blocked_ip(ip.ipv4_mapped)
+        if any(ip in n for n in _NAT64):
+            return blocked_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip.sixtofour:
+            return blocked_ip(ip.sixtofour)
+        if ip.teredo:
+            return blocked_ip(ip.teredo[1])
+        ip = ipaddress.IPv6Address(int(ip))  # scope_id를 뗀다
+    if not ip.is_global or ip.is_multicast:
+        return True
+    return any(ip in n for n in _BLOCKED_NETS)
+
+
+def _resolves_local(host):
+    """2.9.7 보안: 이름이 로컬·사설 IP로 풀리면 True(web_research와 같은 판단)."""
+    try:
+        import web_research
+    except ImportError:
+        return False
+    return web_research._resolves_local(host)
 
 
 def classify(action, element=None, page=None, extra=None):
@@ -395,7 +435,8 @@ class BrowserAgent:
             raise AgentBrowserError("http·https 주소만 열 수 있습니다(file:, javascript:, 앱 내부 주소는 막힘).")
         host = host_of(url)
         site = site_of(host)
-        if local_host(host):
+        # 2.9.7 보안: 이름이 사설·로컬 IP로 풀리는 주소도 로컬로 본다(실제 브라우저가 다시 풀어 DNS 리바인딩은 여기서 막을 수 없다)
+        if local_host(host) or _resolves_local(host):
             if not self.confirm("site", f"브라우저: 로컬·사설 네트워크 주소 {verb}",
                                 f"{url}\n\n이 PC나 내부망의 서비스(공유기·사내 서버·Jupyter 등)입니다. 에이전트가 접근해도 될 때만 허용하세요."):
                 return False

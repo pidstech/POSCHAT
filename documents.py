@@ -18,6 +18,12 @@ DOCUMENT_EXTS = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm", ".hwp", ".hwpx"}
 LEGACY_EXTS = {".doc": ".docx", ".ppt": ".pptx", ".xls": ".xlsx"}
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 MAX_SHEET_ROWS = 2000
+# 2.9.7 보안: 압축 폭탄(zip bomb) 막기. 압축을 풀기 전에 목록(infolist)의 풀린 크기로 판단한다.
+ZIP_EXTS = {".docx", ".pptx", ".xlsx", ".xlsm", ".hwpx"}
+MAX_ZIP_ENTRY_BYTES = 50 * 1024 * 1024      # 항목 하나의 풀린 크기
+MAX_ZIP_TOTAL_BYTES = 200 * 1024 * 1024     # 모든 항목의 풀린 크기 합
+MAX_ZIP_ENTRIES = 20000
+MAX_ZIP_RATIO = 200                         # 10MB 넘는 항목의 압축률 상한
 MAX_SHEET_COLS = 50
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -48,6 +54,8 @@ def extract_text(path):
     if reader is None:
         raise DocumentError(f"지원하지 않는 문서 형식입니다: {suffix}")
     try:
+        if suffix in ZIP_EXTS:
+            check_zip(path)   # 2.9.7 보안: python-docx·openpyxl처럼 스스로 zip을 여는 라이브러리에 넘기기 전에도 확인한다
         text = reader(path)
     except DocumentError:
         raise
@@ -57,6 +65,28 @@ def extract_text(path):
         raise DocumentError(f"문서를 읽지 못했습니다: {type(e).__name__}: {e}")
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text or "(문서에서 텍스트를 찾지 못했습니다. 스캔한 이미지 문서일 수 있습니다.)"
+
+
+def check_zip(path):
+    """2.9.7 보안: 압축을 풀면 지나치게 커지는 zip(Office·HWPX 문서)이면 DocumentError.
+    zipfile은 항목을 읽을 때 목록에 적힌 풀린 크기(file_size)까지만 내놓으므로 이 목록으로 미리 판단하면 된다."""
+    with zipfile.ZipFile(path) as z:
+        infos = z.infolist()
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise DocumentError(f"문서 속 파일이 너무 많습니다({len(infos):,}개). 압축 폭탄일 수 있어 읽지 않습니다.")
+    total = 0
+    for info in infos:
+        size = max(0, int(info.file_size))
+        if size > MAX_ZIP_ENTRY_BYTES:
+            raise DocumentError(f"문서 속 파일({info.filename})이 압축을 풀면 너무 큽니다"
+                                f"({MAX_ZIP_ENTRY_BYTES // 1024 // 1024}MB 초과). 압축 폭탄일 수 있어 읽지 않습니다.")
+        if size > 10 * 1024 * 1024 and size > MAX_ZIP_RATIO * max(1, int(info.compress_size)):
+            raise DocumentError(f"문서 속 파일({info.filename})의 압축률이 비정상적으로 높습니다. 압축 폭탄일 수 있어 읽지 않습니다.")
+        total += size
+        if total > MAX_ZIP_TOTAL_BYTES:
+            raise DocumentError(f"문서의 압축을 풀면 너무 큽니다({MAX_ZIP_TOTAL_BYTES // 1024 // 1024}MB 초과). "
+                                "압축 폭탄일 수 있어 읽지 않습니다.")
+    return total
 
 
 # ---- PDF ----
@@ -268,7 +298,11 @@ def _hwp(path):
         for entry in sections:
             data = ole.openstream(entry).read()
             if compressed:
-                data = zlib.decompress(data, -15)
+                # 2.9.7 보안: 풀린 크기에 상한을 둔다(압축 폭탄)
+                d = zlib.decompressobj(-15)
+                data = d.decompress(data, MAX_ZIP_ENTRY_BYTES + 1)
+                if len(data) > MAX_ZIP_ENTRY_BYTES or d.unconsumed_tail:
+                    raise DocumentError(f"HWP 본문이 압축을 풀면 너무 큽니다({MAX_ZIP_ENTRY_BYTES // 1024 // 1024}MB 초과).")
             out.append(_hwp_section(data))
     return "\n".join(out)
 

@@ -65,7 +65,9 @@ class ArtifactUiTests(unittest.TestCase):
         cls.bridge.save_settings({"api_key": "test-key"})
         cls.server = ui_harness.serve(cls.bridge, cls.events)
         cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}/"
-        cls.init_script = ui_harness.INIT_SCRIPT
+        # 2.9.7: 시험용 가짜 pywebview(/events 폴링)는 최상위 문서에만 넣는다. 아티팩트 틀(sandbox·CSP connect-src 'none')에서도
+        # 돌면 폴링이 CSP에 막혀 "Failed to fetch"가 나고, 느린 환경에서 시험이 들쭉날쭉 실패했다
+        cls.init_script = "if (window === window.top) {" + ui_harness.INIT_SCRIPT + "}"
 
     @classmethod
     def tearDownClass(cls):

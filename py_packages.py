@@ -169,15 +169,30 @@ def plan(output, cwd=None):
 
 
 def _pip_env():
-    env = dict(os.environ)
+    # 2.9.7 보안: 비밀 이름의 환경 변수(API 키·토큰)는 pip에 넘기지 않는다
+    try:
+        import code_runner
+
+        env = code_runner.clean_env()
+    except Exception:
+        env = {k: v for k, v in os.environ.items() if not re.search(r"(?i)key|token|secret|passw|credential", k)}
     env.update(PIP_DISABLE_PIP_VERSION_CHECK="1", PIP_NO_INPUT="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     return env
+
+
+def _safe_cwd():
+    """2.9.7 보안: `python -m pip`은 현재 폴더를 모듈 경로 맨 앞에 넣는다 — 작업 폴더가 아닌 앱 데이터 폴더에서 실행한다."""
+    for d in (storage.APP_DIR, Path.home()):
+        if Path(d).is_dir():
+            return str(d)
+    return None
 
 
 def _call(args, timeout=INSTALL_TIMEOUT):
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
-        p = subprocess.run(args, capture_output=True, timeout=timeout, env=_pip_env(), creationflags=flags)
+        p = subprocess.run(args, capture_output=True, timeout=timeout, env=_pip_env(), creationflags=flags,
+                           cwd=_safe_cwd())
     except subprocess.TimeoutExpired:
         return 124, "시간 초과"
     except OSError as e:
@@ -225,13 +240,16 @@ def _log(target, what, result):
         pass
 
 
-def fix(python, output, cwd=None, notify=None):
+def fix(python, output, cwd=None, notify=None, confirm=None):
     """출력에 빠진 모듈이 있으면 설치한다. (설치한 Python 또는 None, 사용자에게 보일 글).
-    None이면 설치할 것이 없거나 설치하지 못한 것(글에 까닭)."""
+    None이면 설치할 것이 없거나 설치하지 못한 것(글에 까닭).
+    confirm(packages) -> bool: 2.9.7 보안 — 있으면 설치 전에 묻는다(거부하면 설치하지 않음)."""
     packages, skipped = plan(output, cwd)
     notes = [f"자동 설치하지 않음 — {m}: {why}" for m, why in skipped]
     if not packages:
         return None, "\n".join(notes)
+    if confirm is not None and not confirm(packages):
+        return None, "\n".join(notes + [f"사용자가 패키지 설치를 거부했습니다: {', '.join(packages)}"])
     if notify:
         notify(f"필요한 패키지를 설치하는 중: {', '.join(packages)}")
     try:
@@ -242,19 +260,60 @@ def fix(python, output, cwd=None, notify=None):
     return target, "\n".join([f"패키지를 자동으로 설치했습니다: {', '.join(packages)}{moved}"] + notes)
 
 
-def python_of(command, default=""):
-    """명령이 실행할 Python 실행 파일(첫 낱말이 python·python3·py·…/python이면). 아니면 None."""
+def _first_word(command):
     import shlex
-    import shutil
 
     try:
         words = shlex.split(str(command or ""), posix=os.name != "nt")
     except ValueError:
         words = str(command or "").split()
     words = [w for w in words if "=" not in w or w.startswith(("/", "."))][:1]   # 앞의 VAR=값 은 건너뛴다
-    if not words:
+    return words[0].strip('"') if words else ""
+
+
+def _inside(path, root):
+    a, b = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(root))
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def trusted_python(command, workspace):
+    """2.9.7 보안: 자동 설치해도 되는 Python. (실행 파일, "") 또는 ("", 까닭).
+    PATH에서 찾은 Python(경로·실제 경로 모두 작업 폴더 밖)이나 POSCHAT 전용 환경만 — 작업 폴더 안(에이전트가 만들 수 있음)이나
+    경로로 지정한 Python(임시·캐시 폴더 등 샌드박스가 쓸 수 있는 곳)에는 샌드박스 밖에서 pip를 돌리지 않는다."""
+    import shutil
+
+    first = _first_word(command)
+    if not first:
+        return "", ""
+    base = os.path.basename(first).lower()
+    if not re.match(r"^(python(\d+(\.\d+)?)?|py)(\.exe)?$", base):
+        return "", ""
+    managed = managed_python()
+    if os.sep in first or "/" in first:
+        if managed and os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(managed)):
+            return managed, ""
+        return "", "경로로 지정한 Python에는 자동으로 설치하지 않습니다(PATH의 python이나 POSCHAT 전용 환경만)"
+    exe = shutil.which(first)
+    if not exe:
+        return "", ""
+    roots = [str(workspace)]
+    try:
+        roots.append(os.path.realpath(str(workspace)))
+    except OSError:
+        pass
+    for cand in (exe, os.path.realpath(exe)):
+        if any(_inside(cand, r) for r in roots):
+            return "", "작업 폴더 안의 Python이라 자동으로 설치하지 않습니다"
+    return exe, ""
+
+
+def python_of(command, default=""):
+    """명령이 실행할 Python 실행 파일(첫 낱말이 python·python3·py·…/python이면). 아니면 None."""
+    import shutil
+
+    first = _first_word(command)
+    if not first:
         return None
-    first = words[0].strip('"')
     if default and os.path.normcase(first) == os.path.normcase(default):
         return default
     base = os.path.basename(first).lower()

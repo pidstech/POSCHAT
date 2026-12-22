@@ -16,7 +16,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
-from net import ToolFailure, http
+from net import ToolFailure
+from net import http as _net_http
 
 DDG_HTML = "https://html.duckduckgo.com/html/"
 DDG_LITE = "https://lite.duckduckgo.com/lite/"   # 2.9.2: html이 막히면 lite로 한 번 더
@@ -73,14 +74,110 @@ def check_url(url):
 
 
 def _resolves_local(host):
-    """이름이 사설·로컬 IP로 풀리면 True(DNS로 내부 서비스를 가리키는 주소 막기). 풀리지 않으면(프록시 환경 등) False."""
-    from browser_agent import local_host
+    """이름이 사설·로컬 IP로 풀리면 True(DNS로 내부 서비스를 가리키는 주소 막기). 풀리지 않으면(프록시 환경 등) False.
+    2.9.7 보안: 판단은 browser_agent.blocked_ip(공개 인터넷이 아니면 모두 막음). 실제 연결은 아래 _GuardedAdapter가 다시 확인한다."""
+    from browser_agent import blocked_ip
 
     try:
         infos = socket.getaddrinfo(host, None)
     except (OSError, UnicodeError):
         return False
-    return any(local_host(info[4][0]) for info in infos)
+    return any(blocked_ip(info[4][0]) for info in infos)
+
+
+# ---- 2.9.7 보안: 연결한 상대 IP 확인(DNS 리바인딩 막기) ----
+# check_url이 이름을 풀어 확인한 뒤 requests가 이름을 다시 풀면, 그 사이 DNS 답이 내부 IP로 바뀔 수 있다(리바인딩).
+# 그래서 실제로 연결한 소켓의 상대 주소(getpeername)를 요청을 보내기 전에 같은 기준으로 다시 본다.
+# 리디렉션은 _get이 한 번씩 따로 요청하므로 매번 새로 확인된다. 호스트 이름은 그대로라 TLS SNI·인증서 확인은 바뀌지 않는다.
+# 프록시를 쓰면 상대는 프록시이고 이름은 프록시가 푼다 — 그때는 확인하지 않는다(프록시 경로는 이 어댑터의 연결 클래스를 쓰지 않는다).
+
+class BlockedAddress(Exception):
+    """연결한 상대가 로컬·사설 네트워크 주소였다."""
+
+
+def _check_peer(sock):
+    from browser_agent import blocked_ip
+
+    try:
+        peer = sock.getpeername()[0]
+    except (OSError, IndexError, TypeError):
+        peer = ""
+    if blocked_ip(peer):
+        try:
+            sock.close()
+        except OSError:
+            pass
+        raise BlockedAddress(f"연결한 주소({peer or '알 수 없음'})가 로컬·사설 네트워크라 읽지 않습니다.")
+    return sock
+
+
+_GUARDED = None
+
+
+def _guarded_session():
+    global _GUARDED
+    if _GUARDED is not None:
+        return _GUARDED
+    import requests
+    from requests.adapters import HTTPAdapter
+    from urllib3.connection import HTTPConnection, HTTPSConnection
+    from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+
+    class _Http(HTTPConnection):
+        def _new_conn(self):
+            return _check_peer(super()._new_conn())
+
+    class _Https(HTTPSConnection):
+        def _new_conn(self):
+            return _check_peer(super()._new_conn())
+
+    class _HttpPool(HTTPConnectionPool):
+        ConnectionCls = _Http
+
+    class _HttpsPool(HTTPSConnectionPool):
+        ConnectionCls = _Https
+
+    class _GuardedAdapter(HTTPAdapter):
+        def init_poolmanager(self, *a, **kw):
+            super().init_poolmanager(*a, **kw)
+            # 모듈 공용 사전을 고치지 않도록 새 사전으로 바꾼다(프록시 관리자는 기본 클래스를 그대로 쓴다)
+            self.poolmanager.pool_classes_by_scheme = {"http": _HttpPool, "https": _HttpsPool}
+
+    try:
+        import truststore
+
+        truststore.inject_into_ssl()
+    except ImportError:
+        pass
+    from version import APP_VERSION
+
+    sess = requests.Session()
+    sess.headers["User-Agent"] = f"POSCHAT/{APP_VERSION} (+https://github.com/pidstech/POSCHAT)"
+    sess.mount("http://", _GuardedAdapter())
+    sess.mount("https://", _GuardedAdapter())
+    _GUARDED = sess
+    return sess
+
+
+def http(method, url, timeout=30, guard=False, **kwargs):
+    """net.http와 같다. guard=True(에이전트가 고른 주소 읽기)면 연결한 상대 IP를 확인하는 세션으로 보낸다(2.9.7 보안)."""
+    if not guard:
+        return _net_http(method, url, timeout=timeout, **kwargs)
+    import requests
+
+    try:
+        return _guarded_session().request(method, url, timeout=timeout, **kwargs)
+    except BlockedAddress as e:
+        raise ToolFailure(str(e))
+    except requests.RequestException as e:
+        inner = e
+        for _ in range(8):  # urllib3·requests가 감싼 경우
+            if inner is None or isinstance(inner, BlockedAddress):
+                break
+            inner = getattr(inner, "reason", None) or inner.__context__
+        if isinstance(inner, BlockedAddress):
+            raise ToolFailure(str(inner))
+        raise ToolFailure(f"인터넷 요청에 실패했습니다({url.split('?')[0]}): {type(e).__name__}: {e}")
 
 
 # ---- HTML → 글 ----
@@ -181,7 +278,8 @@ def _get(url, timeout=30):
     url = check_url(url)
     for _ in range(6):
         try:
-            r = http("GET", url, timeout=timeout, allow_redirects=False, stream=True, headers={"Accept-Language": "ko,en;q=0.8"})
+            r = http("GET", url, timeout=timeout, allow_redirects=False, stream=True, guard=True,
+                     headers={"Accept-Language": "ko,en;q=0.8"})
         except ToolFailure as e:
             raise _fail(e)
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):

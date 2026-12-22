@@ -73,15 +73,54 @@ def _save(config, session):
     storage.save_config(config)
 
 
+# 2.9.7 보안: 서버에는 비밀번호 대신 그것에서 만든 로그인 키만 보낸다. 비밀번호는 이 기기에서 암호 키(e2e)를 여는 데만 쓴다.
+PW_MIN, PW_MAX = 10, 200
+AUTH_SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
+
+
+def _norm_email(email):
+    email = str(email or "").strip()
+    return email.lower()
+
+
+def auth_key(email, password):
+    """로그인 키: scrypt(비밀번호, 이메일에서 정한 소금). 서버는 이것만 받으므로 비밀번호도, 비밀번호로 잠근 개인키도 알 수 없다."""
+    import base64
+    import hashlib
+    salt = hashlib.sha256(("poschat-auth-v1:" + _norm_email(email)).encode("utf-8")).digest()[:16]
+    key = hashlib.scrypt(str(password).encode("utf-8"), salt=salt, dklen=32, maxmem=128 * 1024 * 1024, **AUTH_SCRYPT)
+    return "pa1_" + base64.urlsafe_b64encode(key).decode("ascii").rstrip("=")
+
+
+def check_password(email, password):
+    """가입할 때 비밀번호 규칙(서버는 비밀번호를 보지 않으므로 앱이 확인한다)."""
+    if not isinstance(password, str) or not (PW_MIN <= len(password) <= PW_MAX):
+        raise AccountError(f"비밀번호는 {PW_MIN}~{PW_MAX}자로 정해 주세요.")
+    if password.lower() == _norm_email(email) or len(set(password)) < 4:
+        raise AccountError("더 추측하기 어려운 비밀번호를 정해 주세요.")
+
+
+def _proof(email, password, path, body, token=None):
+    """로그인 키로 요청하고, 옛 계정이라 서버가 바꾸자고 하면(409 upgrade) 그때 한 번만 비밀번호를 함께 보내 로그인 키로 바꾼다."""
+    auth = auth_key(email, password)
+    try:
+        return _request("POST", path, {**body, "auth": auth}, token)
+    except AccountError as e:
+        if e.status == 409 and (e.data or {}).get("upgrade"):
+            return _request("POST", path, {**body, "auth": auth, "password": password}, token)
+        raise
+
+
 def signup(config, email, password):
-    _, data = _request("POST", "signup", {"email": email, "password": password})
+    check_password(email, password)
+    _, data = _request("POST", "signup", {"email": email, "auth": auth_key(email, password)})
     _save(config, data)
     _setup_keys_quietly(config, password)
     return status(config)
 
 
 def login(config, email, password):
-    _, data = _request("POST", "login", {"email": email, "password": password})
+    _, data = _proof(email, password, "login", {"email": email})
     _save(config, data)
     _setup_keys_quietly(config, password)
     return status(config)
@@ -114,7 +153,8 @@ def setup_keys(config, password):
             raise AccountError(str(e)) from e
     else:
         made = e2e.new_keys(password)
-        _request("POST", "keys", {k: made[k] for k in ("public", "wrapped", "salt")}, token)
+        email = (config.get("account") or {}).get("email", "")
+        _proof(email, password, "keys", {k: made[k] for k in ("public", "wrapped", "salt")}, token)
         private = made["private"]
     _secret().set(PRIVATE_KEY, private)
     return status(config)
@@ -211,7 +251,7 @@ def delete_account(config, password):
     token = _secret().get(TOKEN_KEY)
     if not token:
         raise AccountError("로그인이 필요합니다.")
-    _request("POST", "delete", {"password": password}, token)
+    _proof((config.get("account") or {}).get("email", ""), password, "delete", {}, token)
     _forget(config)
     return status(config)
 

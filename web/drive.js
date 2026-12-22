@@ -220,7 +220,12 @@ function driveUploadTo(dir) {
 
 async function driveCall(method, path) {
   const r = await api()[method](DRIVE.thread || S.currentId, path);
-  if (!r.ok) toast(r.error || "열지 못했습니다");
+  if (!r.ok) { toast(r.error || "열지 못했습니다"); return; }
+  if (typeof r.text === "string") {   // 2.9.7 보안: 실행될 수 있는 파일은 열지 않고 내용만
+    modal({ title: r.name || path.split("/").pop(), wide: true,
+      body: h("div", {}, h("p", { class: "muted" }, r.note || ""),
+        h("pre", { class: "attach-text" }, r.text + (r.truncated ? "\n\n… (앞부분만 표시했습니다)" : ""))) });
+  }
 }
 
 function driveDelete(path, isDir) {

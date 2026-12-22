@@ -1,0 +1,12 @@
+# 2.9.7 보안: SHA로 고정한 액션과 해시로 고정한 의존성을 Dependabot이 PR로 갱신한다(머지는 관리자 검토)
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

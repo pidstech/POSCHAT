@@ -31,7 +31,16 @@ class ConfigMixin:
             return self._anthropic_key()
         if mode == api.OPENAI_MODE:
             return self._openai_key()
+        if mode == api.CHATGPT_MODE:   # 2.9.7: 키 대신 ChatGPT 로그인(토큰은 chatgpt_auth가 갖는다)
+            return self._chatgpt_key()
         return self._postech_key()
+
+    def _chatgpt_key(self):
+        try:
+            import chatgpt_auth
+            return api.CHATGPT_KEY if chatgpt_auth.status().get("signed_in") else ""
+        except Exception:
+            return ""
 
     def _postech_key(self):
         """POSTECH GenAI 키. 크레딧 확인과 PO노트의 서버 음성 인식은 API 방식과 관계없이 이 키를 쓴다."""
@@ -48,6 +57,8 @@ class ConfigMixin:
             return "Claude API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (Claude)'에서 키를 입력하세요."
         if self._mode() == api.OPENAI_MODE:
             return "OpenAI API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (GPT)'에서 키를 입력하세요."
+        if self._mode() == api.CHATGPT_MODE:
+            return "ChatGPT에 로그인하지 않았습니다. 설정 → API 방식 '일반 AI 모델 (GPT) — 내 ChatGPT 요금제'에서 'ChatGPT로 계속하기'를 누르세요."
         return "API 키가 없습니다. 설정에서 입력하세요."
 
     def _models(self, mode):
@@ -60,6 +71,10 @@ class ConfigMixin:
         if mode == api.OPENAI_MODE:
             server = [m for m in self._config.get("openai_server_models") or [] if isinstance(m, str) and m]
             return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)
+        if mode == api.CHATGPT_MODE:   # 로그인한 계정의 /v1/models(slug, 이름)
+            rows = [(m[0], m[1]) for m in self._config.get("chatgpt_server_models") or []
+                    if isinstance(m, (list, tuple)) and len(m) == 2 and isinstance(m[0], str) and m[0]]
+            return rows or api.builtin_models(mode)
         server = [m for m in self._config.get("server_models") or [] if isinstance(m, str) and m]
         return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)
 

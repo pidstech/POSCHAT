@@ -221,6 +221,9 @@ class CodeAgent(Agent):
         self.jobs = []            # 백그라운드 명령(RunRecord)
         self.current_tool = None  # 지금 실행 중인 단계 {"name", "arg"} — 화면의 단계 표시용(1.17.2)
         self.command_files = set()  # 2.0: 이번 지시에서 고치려 한 COMMAND_DEF_FILES(있으면 기억한 규칙으로 자동 실행하지 않는다)
+        # 2.9.7 보안: 이번 실행에서 에이전트가 작업 폴더를 바꿨는지(파일 저장·받기, 묻지 않고 실행한 명령).
+        # 바꿨으면 '다시 묻지 않기' 규칙(python main.py·pytest 등)으로 묻지 않고 실행하지 않는다 — 고친 스크립트를 그대로 돌리지 않게
+        self.wrote_files = False
 
     def _static_prompt(self, history, task, forced_skill):
         text = super()._static_prompt(history, task, forced_skill)
@@ -280,6 +283,7 @@ class CodeAgent(Agent):
 
     def _confirm_download(self, rel, url, size):
         self._read_only("파일을 받")
+        self.wrote_files = True   # 2.9.7 보안: 받은 파일도 작업 폴더를 바꾼다
         if self.mode in ("auto_edit", "full_auto") and not AUTO_RUN_FILES.search(str(rel).replace("\\", "/")):
             return True  # 수정 자동: 새 파일 받기는 묻지 않는다(작업 폴더 안, 덮어쓰지 않음). 저절로 실행되는 설정 파일은 묻는다(2.0)
         return super()._confirm_download(rel, url, size)
@@ -367,6 +371,7 @@ class CodeAgent(Agent):
             rel = str(p).replace("\\", "/")
         if COMMAND_DEF_FILES.search(rel):
             self.command_files.add(rel)   # 2.0: 저장 전에 남긴다(승인·거부와 관계없이 보수적으로)
+        self.wrote_files = True   # 2.9.7 보안: 저장 전에 남긴다(보수적으로)
         return super()._save(p, old_text, new_text, enc, title, reason)
 
     def _tool_edit(self, path, old, new, reason="", replace_all=False):
@@ -421,12 +426,15 @@ class CodeAgent(Agent):
             raise ToolError("command가 비었습니다.")
         info = code_runner.analyze(command)
         # 2.0: 명령이 무엇을 실행할지 정하는 파일(package.json 등)을 이번에 고쳤다면 기억한 규칙으로 묻지 않고 실행하지 않는다
-        auto = (self.mode == "full_auto" and code_project.auto_run_ok(command)) or \
-            (not self.command_files and self.allowed(command))
+        # 2.9.7 보안: 이번 실행에서 파일을 바꿨으면(wrote_files) 기억한 규칙으로도 묻지 않고 실행하지 않는다
+        full = self.mode == "full_auto" and code_project.auto_run_ok(command)
+        auto = full or (not self.command_files and not self.wrote_files and self.allowed(command))
         boxed = self._sandbox_on()
         # 2.9: '수정 자동' 모드에서 위험·네트워크가 없는 명령은 샌드박스(네트워크 차단) 안에서 묻지 않고 실행한다
         sandbox_auto = not auto and boxed and self.mode in ("auto_edit", "full_auto") and not self.command_files \
             and not info.get("dangers") and not info.get("network")
+        if full or sandbox_auto:
+            self.wrote_files = True   # 2.9.7 보안: 사용자·규칙이 허락하지 않은 명령도 작업 폴더의 파일을 바꿀 수 있다
         auto = auto or sandbox_auto
         sbx = {"network": not sandbox_auto and self.sandbox_mode != "strict"} if boxed else None
         if not auto:
@@ -434,6 +442,8 @@ class CodeAgent(Agent):
             if self.command_files:
                 detail += ("\n\n이 작업이 명령의 실행 내용을 정하는 파일을 고쳤습니다(" + ", ".join(sorted(self.command_files)[:5])
                            + "). 기억한 규칙이 있어도 다시 묻습니다.")
+            elif self.wrote_files:
+                detail += "\n\n이번 작업에서 작업 폴더의 파일을 바꿨습니다. 기억한 규칙이 있어도 다시 묻습니다."
             if info.get("dangers"):
                 detail += "\n\n위험할 수 있는 동작: " + ", ".join(info["dangers"])
             if info.get("network"):
@@ -590,13 +600,23 @@ class CodeAgent(Agent):
         if remote_fs.is_remote(self.workspace) or rec.status != "failed" or self.cancelled():
             return None
         notes = []
+
+        def ask(packages):
+            # 2.9.7 보안: 설치는 샌드박스 밖에서 네트워크로 코드를 받아 실행한다 — 모드와 관계없이 늘 묻는다(exec)
+            return bool(self.confirm("exec", "패키지 설치", f"{python}\n→ pip install {' '.join(packages)}\n\n"
+                                     "명령이 빠진 모듈 때문에 실패했습니다. 이 Python에 패키지를 설치하고 다시 실행할까요? "
+                                     "(샌드박스 밖에서 인터넷으로 받아 설치합니다)"))
+
         for _ in range(py_packages.MAX_ROUNDS):
             if rec.status != "failed" or not py_packages.missing_modules(rec.output_tail):
                 break
-            python = py_packages.python_of(command)
+            # 2.9.7 보안: PATH의 Python(작업 폴더 밖)이나 POSCHAT 전용 환경에만 설치한다(작업 폴더의 ./python 등은 안 됨)
+            python, why = py_packages.trusted_python(command, str(self.workspace))
             if not python:
+                if why:
+                    notes.append(f"자동 설치하지 않음 — {why}")
                 break
-            fixed, note = py_packages.fix(python, rec.output_tail, str(self.workspace), notify=self.on_status)
+            fixed, note = py_packages.fix(python, rec.output_tail, str(self.workspace), notify=self.on_status, confirm=ask)
             if note:
                 notes.append(note)
             if not fixed:
@@ -712,6 +732,15 @@ class CodeAgentApi:
             return True   # 확인하지 못하면 묻는 쪽으로
         return any(COMMAND_DEF_FILES.search(str(rel).replace("\\", "/")) for rel, ch in changes.items()
                    if not (isinstance(ch, dict) and ch.get("reverted")))
+
+    def _ca_touched_files(self, task_id):
+        """2.9.7 보안: 이 작업(지난 지시 포함)이 작업 폴더의 파일을 바꿨는지(되돌린 것 빼고). 바꿨으면 기억한 규칙으로 묻지 않고
+        실행하지 않는다 — 에이전트가 main.py·테스트를 고친 뒤 'python main.py'·'pytest' 규칙으로 그대로 돌리지 않게."""
+        try:
+            changes = self._ca().load(task_id).get("changes") or {}
+        except Exception:
+            return True   # 확인하지 못하면 묻는 쪽으로
+        return any(not (isinstance(ch, dict) and ch.get("reverted")) for ch in changes.values())
 
     def _ca_rules(self, ws):
         rules = ((self._config.get("code") or {}).get("allow_commands") or {}).get(os.path.normcase(str(ws))) or []
@@ -1105,7 +1134,7 @@ class CodeAgentApi:
             prompt_cache=adaptive_engine.settings(self._config)["prompt_cache"],
             web=connectors.feature_enabled(self._config, "web") and not (
                 adaptive_engine.local_only(self._config) and adaptive_engine.settings(self._config)["local_only_tools"] == "block"),
-            mode=mode, allowed=lambda command: not self._ca_touched_command_files(task_id) and code_project.rule_allows(
+            mode=mode, allowed=lambda command: not self._ca_touched_files(task_id) and code_project.rule_allows(
                 self._ca_rules(ws), command), steer=steer,
             project_note=("격리 작업 공간(git worktree)에서 일합니다. 원래 작업 폴더는 사용자가 '적용'할 때 바뀝니다. "
                           "설치하지 않은 의존성(node_modules·가상환경)은 없을 수 있습니다." if os.path.normcase(str(root)) != os.path.normcase(str(ws))

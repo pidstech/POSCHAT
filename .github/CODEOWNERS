@@ -1,0 +1,13 @@
+# 2.9.7 보안: 빌드·서명·업데이트·의존성·회원 서버를 바꾸는 PR은 관리자 검토가 필요하다(main 규칙)
+/.github/                 @pidstech
+/updates.py               @pidstech
+/tools/update_sign.py     @pidstech
+/tools/requirements-sign.* @pidstech
+/build_installer.py       @pidstech
+/installer/               @pidstech
+/requirements*            @pidstech
+/models.json              @pidstech
+/server/                  @pidstech
+/e2e.py                   @pidstech
+/account.py               @pidstech
+/android/app/build.gradle.kts @pidstech

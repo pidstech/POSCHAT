@@ -47,7 +47,8 @@ class RoomServerTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def member(self, email, keys=True):
-        _, s = self.acc.signup("1.1.1.1", {"email": email, "password": "pass-word-123"})
+        import account as client
+        _, s = self.acc.signup("1.1.1.1", {"email": email, "auth": client.auth_key(email, "pass-word-123")})
         if keys:
             self.acc.set_keys(s["token"], {"public": "A" * 43 + "=", "wrapped": "w" * 80, "salt": "s" * 24})
         return s["token"]
@@ -128,7 +129,8 @@ class RoomServerTests(unittest.TestCase):
         rid = self.room(a)
         self.acc.room_invite(a, rid, {"email": "b@example.com", "wrapped": SEALED})
         self.acc.room_post(b, rid, {"kind": "user", "body": SEALED})
-        self.acc.delete("1.1.1.1", a, {"password": "pass-word-123"})
+        import account as client
+        self.acc.delete("1.1.1.1", a, {"auth": client.auth_key("a@example.com", "pass-word-123")})
         self.assertEqual(self.acc.rooms_list(b)[1]["rooms"], [])
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_msgs")[0]["n"], 0)
 
@@ -187,7 +189,8 @@ class RoomServerTests(unittest.TestCase):
         self.assertEqual(e.exception.status, 404)
         listed = self.acc.drive_list(a, rid, 0)[1]
         self.assertEqual([(x["entry"], x["seq"], x["deleted"]) for x in listed["entries"]], [(e1, s3, True)])
-        self.assertEqual(listed["used"], 0)
+        self.assertEqual(listed["used"], len(SEALED))           # 2.9.7: 지운 기록의 meta도 사용량에 센다
+        self.assertEqual(listed["entries"][0]["by"], "b@example.com")   # 서버가 확인한 올린 사람
         self.assertEqual(self.acc.drive_list(a, rid, s3)[1]["entries"], [])
         for who, call in ((c, lambda u: self.acc.drive_list(u, rid, 0)), (c, lambda u: self.acc.drive_get(u, rid, e1)),
                           (c, lambda u: self.acc.drive_put(u, rid, {"entry": e2, "base": 0, "meta": SEALED, "body": "z" * 20}))):
@@ -199,7 +202,7 @@ class RoomServerTests(unittest.TestCase):
             with self.assertRaises(acc.ApiError) as e:
                 self.acc.drive_put(a, rid, bad)
             self.assertEqual(e.exception.status, 400)
-        with patch.object(acc, "ROOM_DRIVE_BYTES", 150):
+        with patch.object(acc, "ROOM_DRIVE_BYTES", 150 + 2 * len(SEALED)):      # 2.9.7: meta도 센다
             self.acc.drive_put(a, rid, {"entry": e2, "base": 0, "meta": SEALED, "body": "z" * 100})
             with self.assertRaises(acc.ApiError) as e:
                 self.acc.drive_put(a, rid, {"entry": "c" * 43, "base": 0, "meta": SEALED, "body": "z" * 100})
@@ -218,6 +221,14 @@ class RoomServerTests(unittest.TestCase):
             with self.assertRaises(acc.ApiError) as e:
                 self.acc.drive_put(a, rid, {"entry": "f" * 43, "base": 0, "meta": SEALED})
             self.assertEqual(e.exception.status, 413)
+        with patch.object(acc, "USER_DRIVE_BYTES", 10):                    # 2.9.7: 회원별 상한(모든 공간 합)
+            with self.assertRaises(acc.ApiError) as e:
+                self.acc.drive_put(b, rid, {"entry": "g" * 43, "base": 0, "meta": SEALED, "body": "z" * 100})
+            self.assertEqual(e.exception.status, 413)
+        with self.assertRaises(acc.ApiError) as e:                         # 2.9.7: 알림(system)은 호스트만
+            self.acc.room_post(b, rid, {"kind": "system", "body": SEALED})
+        self.assertEqual(e.exception.status, 403)
+        self.acc.room_post(a, rid, {"kind": "system", "body": SEALED})
         self.acc.room_close(a, rid)                                        # 공간을 닫으면 드라이브도 지운다
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_drive")[0]["n"], 0)
 
@@ -892,8 +903,17 @@ class RoomFlowTests(unittest.TestCase):
             self.assertTrue(self.bridge.room_drive_open(host_thread, "자료/메모.txt")["ok"])
             self.assertTrue(self.bridge.room_drive_reveal(host_thread, "자료/메모.txt")["ok"])
             self.assertTrue(self.bridge.room_drive_open(host_thread, "")["ok"])
-        self.assertTrue(opened[0].endswith("메모.txt"))
-        self.assertTrue(opened[1].endswith("자료"))
+        # 2.9.7 보안: .txt 같은 이미지·문서가 아닌 파일은 기본 앱으로 열지 않고 내용만 돌려준다(실행 방지)
+        self.assertTrue(opened[0].endswith("자료"))
+        with patch.object(main, "open_path", lambda p: opened.append(p)):
+            shown = self.bridge.room_drive_open(host_thread, "자료/메모.txt")
+        self.assertEqual((shown["name"], len(opened)), ("메모.txt", 2))
+        self.assertIn("note", shown)
+        img = self.bridge.room_drive_upload(host_thread, "up11112222", "자료", "그림.png", 0,
+                                            base64.b64encode(b"\x89PNG\r\n").decode(), True)
+        with patch.object(main, "open_path", lambda p: opened.append(p)):
+            self.assertNotIn("text", self.bridge.room_drive_open(host_thread, img["path"]))
+        self.assertTrue(opened[-1].endswith("그림.png"))                   # 이미지는 기본 앱으로
         self.assertTrue(self.bridge.room_drive_delete(host_thread, "자료")["ok"])        # 폴더째 지우기
         self.assertFalse(self.bridge.room_drive_delete(host_thread, "")["ok"])
         self.as_("b@example.com")

@@ -396,7 +396,8 @@ async function openThread(id, leave = true) {
 function modeModels() {
   const mode = S.config.api_mode || "chat_completions";
   const base = mode === "responses" ? (S.responsesModels || [])
-    : mode === "anthropic" ? (S.anthropicModels || []) : mode === "openai" ? (S.openaiModels || []) : (S.models || []);
+    : mode === "anthropic" ? (S.anthropicModels || []) : mode === "openai" ? (S.openaiModels || [])
+    : mode === "chatgpt" ? (S.chatgptModels || []) : (S.models || []);
   // 1.17: 자동 선택을 켰으면 '자동'과 로컬 모델을 앞에 더한다(adaptive.js)
   return window.adaptiveModelOptions ? adaptiveModelOptions(base) : base;
 }
@@ -404,7 +405,8 @@ function modeModels() {
 function modeDefaultModel() {
   const models = modeModels();
   const configured = S.config.api_mode === "anthropic" ? S.config.anthropic_model
-    : S.config.api_mode === "openai" ? S.config.openai_model : S.config.model;
+    : S.config.api_mode === "openai" ? S.config.openai_model
+    : S.config.api_mode === "chatgpt" ? S.config.chatgpt_model : S.config.model;
   return models.some((m) => m.id === configured) ? configured : ((models[0] || {}).id || "");
 }
 
@@ -422,6 +424,7 @@ function renderThreadModel() {
     : "무엇이든 물어보세요";
   if (window.roomFocus) roomFocus();
   picker.hidden = !S.thread || mode === "a1";
+  if (window.renderChatgptBadge) renderChatgptBadge();   // 2.9.7 'ChatGPT 요금제 사용 중'
   if (picker.hidden) return renderThreadEffort();
   const models = modeModels();
   select.replaceChildren(...models.map((m) => h("option", { value: m.id }, m.label)));
@@ -1110,6 +1113,8 @@ function pickSlash(i) {
 
 /* ---------- 백엔드 이벤트 ---------- */
 window.onBackendEvent = (ev) => {
+  if (window.chatgptEvent && (ev.type === "chatgpt" || ev.type === "message")) chatgptEvent(ev);   // 2.9.7
+  if (ev.type === "chatgpt") return;
   if (ev.type === "message") {
     if (ev.message.role === "assistant" || ev.message.role === "error") S.chatStreams.delete(ev.thread_id);
     if (ev.thread_id === S.currentId && S.thread) {
@@ -1451,6 +1456,7 @@ function showSettings() {
     h("option", { value: "chat_completions" }, "POSTECH GenAI — OpenAI 호환 API, GPT·Claude·Gemini (권장)"),
     h("option", { value: "anthropic" }, "일반 AI 모델 (Claude) — 내 Claude API 키로 연결"),
     h("option", { value: "openai" }, "일반 AI 모델 (GPT) — 내 OpenAI API 키로 연결"),
+    h("option", { value: "chatgpt" }, "일반 AI 모델 (GPT) — 내 ChatGPT 요금제로 로그인 (API 키 없이)"),
     h("option", { value: "responses" }, "POSTECH GenAI — OpenAI Responses API, GPT-5 계열"),
     h("option", { value: "a1" }, "POSTECH GenAI — a1/gpt 단일 호출 (예전 기본값, 모델은 서버가 정함)"),
   );
@@ -1571,6 +1577,16 @@ function showSettings() {
       h("small", {}, "GPT-5.1을 권장합니다. 비용을 줄이려면 GPT-5 mini를 고르세요. ",
         "PO노트의 서버 음성 보정과 크레딧 확인은 POSTECH GenAI 키가 있을 때만 씁니다.")),
   );
+  // 2.9.7 ChatGPT 요금제(Sign in with ChatGPT, chatgpt.js). 모델 목록은 로그인한 계정에서 받아 바로 저장된다
+  const chatgptModel = h("select", { id: "chatgpt-model" });
+  const fillChatgpt = (models, selected) => {
+    chatgptModel.replaceChildren(...models.map((m) => h("option", { value: m.id }, m.label)));
+    chatgptModel.value = models.some((m) => m.id === selected) ? selected : ((models[0] || {}).id || "");
+  };
+  fillChatgpt(S.chatgptModels || [], c.chatgpt_model);
+  window.chatgptModelsChanged = () => fillChatgpt(S.chatgptModels || [], chatgptModel.value || S.config.chatgpt_model);
+  const chatgptBox = window.chatgptSettingsBox ? chatgptSettingsBox(chatgptModel, (models) => fillChatgpt(models, chatgptModel.value))
+    : h("div");
   const stream = h("input", { type: "checkbox", style: "width:auto;margin:0 8px 0 0" });
   stream.checked = c.stream !== false;
   const autoUpdate = h("input", { type: "checkbox", style: "width:auto;margin:0 8px 0 0" });
@@ -1605,7 +1621,7 @@ function showSettings() {
       "일반 AI 모델(Claude·GPT)을 쓸 때도 PO노트 서버 음성 보정·크레딧 확인에 쓰므로 있으면 넣어 두세요(선택)."));
   const syncMode = () => {
     // Claude·GPT 방식에서는 그 키를 먼저 보이고, POSTECH 키는 선택 항목으로 그 아래에 둔다
-    const own = mode.value === "anthropic" || mode.value === "openai";
+    const own = mode.value === "anthropic" || mode.value === "openai" || mode.value === "chatgpt";
     postechLabel.textContent = own ? "POSTECH GenAI API 키 (선택)" : "POSTECH GenAI API 키";
     if (mode.value === "anthropic") anthropicBox.after(postechField);
     else if (mode.value === "openai") openaiBox.after(postechField);
@@ -1614,6 +1630,8 @@ function showSettings() {
     compatibleBox.hidden = mode.value !== "chat_completions";
     anthropicBox.hidden = mode.value !== "anthropic";
     openaiBox.hidden = mode.value !== "openai";
+    chatgptBox.hidden = mode.value !== "chatgpt";
+    if (mode.value === "chatgpt") chatgptBox.after(postechField);
     url.required = mode.value === "responses";
   };
   mode.addEventListener("change", syncMode);
@@ -1633,6 +1651,7 @@ function showSettings() {
     compatibleBox,
     anthropicBox,
     openaiBox,
+    chatgptBox,
     window.adaptiveSettingsField ? adaptiveSettingsField() : null,
     window.voiceSettingsField ? voiceSettingsField() : null,
     h("div", { class: "field" },
@@ -1730,12 +1749,16 @@ function showSettings() {
             openaiKey.focus();
             return toast("일반 AI 모델(GPT)을 쓰려면 OpenAI API 키를 입력하세요.");
           }
+          if (mode.value === "chatgpt" && !(S.config.chatgpt || {}).signed_in) {
+            return toast("ChatGPT 요금제를 쓰려면 먼저 'ChatGPT로 계속하기'로 로그인하세요.");
+          }
           const state = await api().save_settings({
             api_key: key.value.trim(), history_messages: hist.value, max_steps: steps.value, permission: perm.value,
             api_mode: mode.value, responses_url: url.value.trim(),
             chat_completions_url: compatibleUrl.value.trim(), server_models: serverModels,
             model: mode.value === "responses" ? responsesModel.value
-              : mode.value === "anthropic" ? claudeModel.value : mode.value === "openai" ? gptModel.value : compatibleModel.value,
+              : mode.value === "anthropic" ? claudeModel.value : mode.value === "openai" ? gptModel.value
+              : mode.value === "chatgpt" ? chatgptModel.value : compatibleModel.value,
             stream: stream.checked,
             anthropic_api_key: anthropicKey.value.trim(), anthropic_server_models: anthropicModels,
             clear_anthropic_key: clearAnthropic.checked && !anthropicKey.value.trim(),
@@ -2372,6 +2395,7 @@ function applyState(state) {
   S.anthropicModelsSource = state.anthropic_models_source || "builtin";
   S.openaiModels = state.openai_models || [];
   S.openaiModelsSource = state.openai_models_source || "builtin";
+  S.chatgptModels = state.chatgpt_models || [];
   S.memory = state.memory || [];
   S.defaultChatUrl = state.default_chat_completions_url || "";
   if (state.credit) S.credit = state.credit;
@@ -2460,6 +2484,18 @@ function bindUI() {
     e.preventDefault();
     addFiles(e.dataTransfer.files);
   });
+  // 2.9.7 보안: 채팅 밖(사이드바·빈 곳)에 파일·링크를 떨어뜨려도 창 전체가 그 파일(.html 등)로 이동하지 않게 한다.
+  // 이동한 최상위 페이지에도 pywebview가 앱 연결을 넣기 때문이다. 채팅(#main)·공유 드라이브 패널은 자기 처리기가 먼저 받는다.
+  // 글자 끌어 놓기(입력 칸 안)는 그대로 둔다.
+  const dragBlocked = (e) => {
+    const types = Array.from(e.dataTransfer?.types || []);
+    if (types.includes("Files")) return true;
+    if (!types.includes("text/uri-list")) return false;
+    const t = e.target;
+    return !(t && (t.closest?.("input, textarea, [contenteditable]") || t.isContentEditable));
+  };
+  document.addEventListener("dragover", (e) => { if (!e.defaultPrevented && dragBlocked(e)) e.preventDefault(); });
+  document.addEventListener("drop", (e) => { if (!e.defaultPrevented && dragBlocked(e)) e.preventDefault(); });
   input.addEventListener("paste", (e) => {
     const files = Array.from(e.clipboardData?.items || []).filter((it) => it.kind === "file").map((it) => it.getAsFile()).filter(Boolean);
     if (!files.length) return;
@@ -2526,5 +2562,9 @@ async function init() {
   api().sync_models?.(false).then(async (r) => { if (r.changed) applyState(await api().get_state()); }).catch(() => {});
 }
 
-if (window.pywebview && window.pywebview.api) init();
-else window.addEventListener("pywebviewready", init, { once: true });
+// 2.9.7: 연결이 이미 있으면(시험 화면·빠른 시작) 아래쪽 스크립트(voice.js·chatgpt.js 등)를 모두 읽은 뒤 시작한다.
+// 예전에는 app.js를 읽자마자 시작해, 상태가 먼저 오면 뒤에 읽는 스크립트의 초기화(voiceInit 등)를 건너뛸 수 있었다
+if (window.pywebview && window.pywebview.api) {
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });
+  else init();
+} else window.addEventListener("pywebviewready", init, { once: true });

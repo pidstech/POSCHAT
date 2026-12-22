@@ -85,14 +85,20 @@ class PackageTests(unittest.TestCase):
 
 class CodeAgentInstallTests(Base):
     def test_missing_module_is_installed_and_rerun(self):
-        def fake_fix(python, output, cwd=None, notify=None):
+        def fake_fix(python, output, cwd=None, notify=None, confirm=None):
+            if confirm is not None and not confirm(["zzpkgx"]):   # 2.9.7: 설치 전에 묻는다
+                return None, "거부"
             (Path(cwd) / "zzpkgx.py").write_text("VALUE = 7\n")   # 설치한 셈
             return python, "패키지를 자동으로 설치했습니다: zzpkgx"
-        steps = [{"action": "run", "command": f'"{sys.executable}" -c "import zzpkgx; print(zzpkgx.VALUE)"'},
+        # 2.9.7: PATH에서 찾은 python만 자동 설치 대상(경로로 지정한 Python은 안 됨)
+        py = "python3" if shutil.which("python3") else "python"
+        steps = [{"action": "run", "command": f'{py} -c "print(__import__(\'zzpkgx\').VALUE)"'},
                  {"action": "done", "answer": "끝"}]
         model = FakeModel(steps)
         with patch.object(py_packages, "fix", fake_fix):
-            code, _, err = self.cli(["--mode", "auto_edit", "--allow", "run:*", "--sandbox", "off", "실행해"], model)
+            code, _, err = self.cli(["--mode", "auto_edit", "--allow", "run:*", "--sandbox", "off", "실행해"], model,
+                                    stdin=FakeTTY("y\n"))
+        self.assertIn("패키지 설치", err)
         self.assertEqual(code, cli.EXIT_OK)
         self.assertIn("자동으로 설치했습니다", err)
         self.assertIn("다시 실행했습니다", model.prompts[-1])

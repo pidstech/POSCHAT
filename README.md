@@ -126,6 +126,7 @@ Releases의 `POSCHAT-linux-x86_64.AppImage`를 받습니다. x86_64(64비트 Int
 | 연구 라이브러리·에이전트 자동화 | 왼쪽 위 **연구 라이브러리**·**에이전트 자동화** (1.11부터 PO노트처럼 본문 화면) |
 | 본인 Claude API 키로 쓰기 | **설정 → API 방식 → 일반 AI 모델 (Claude)** ([아래](#모델과-스트리밍)) |
 | 본인 OpenAI API 키로 GPT 쓰기 | **설정 → API 방식 → 일반 AI 모델 (GPT)** (1.18) |
+| API 키 없이 내 ChatGPT 요금제로 GPT 쓰기 | **설정 → API 방식 → 일반 AI 모델 (GPT) — 내 ChatGPT 요금제로 로그인 → ChatGPT로 계속하기** (2.9.7). 요금제 사용량으로 답하고 POSCHAT은 돈을 받지 않음. 토큰은 이 PC에만 |
 | SSH 서버의 폴더에서 코드 작업 | **코드 → SSH**. 파일·Git·터미널·Code 에이전트가 서버에서 돎(키·OTP·ProxyJump, 서버에 python3만) ([사용법](docs/code-editor-guide.md#ssh-서버의-폴더에서-일하기-118), 1.18) |
 | PO노트(강의 녹음·전사·필기 노트) | 왼쪽 위 **PO노트** ([아래](#po노트)) |
 | 대화별 모델 선택 | OpenAI 호환·Responses API·일반 AI 모델(Claude·GPT)에서 위쪽 **대화 모델** 메뉴로 고릅니다. 각 대화의 선택은 따로 저장됩니다. |
@@ -263,6 +264,7 @@ poschat -p --output-format json "버그 찾아 줘" | jq .result   # 2.8: 스크
 | a1/gpt (예전 기본값) | `agent/api/a1/gpt` | 서버가 정함 | 2026년 10월 현재 서버가 답변 대신 오류 코드 10000만 돌려줍니다. 1.9는 a1을 쓰던 설정을 한 번 OpenAI 호환으로 옮깁니다. |
 | 일반 AI 모델 (Claude) (1.11) | `api.anthropic.com` (Claude Messages API) | Claude Opus 5.5(권장)·Sonnet 5.5·Haiku 5.5·Fable 5.1, 또는 키로 쓸 수 있는 모델 전체 | 본인 Claude API 키. 공식 Anthropic SDK(데스크톱)·같은 HTTP 요청(안드로이드), SSE 스트리밍, 이미지 첨부 |
 | 일반 AI 모델 (GPT) (1.18) | `api.openai.com/v1/responses` (OpenAI Responses API) | GPT-5.1(권장)·GPT-5.2·GPT-5 mini·GPT-4.1 mini, 또는 키로 쓸 수 있는 대화 모델 전체 | 본인 OpenAI API 키(Bearer). HTTP 요청(데스크톱·안드로이드 같음), SSE 스트리밍, 이미지 첨부, GPT-5 계열은 추론 낮음 |
+| 일반 AI 모델 (GPT) — 내 ChatGPT 요금제 (2.9.7) | `api.openai.com/v1/responses` (Sign in with ChatGPT) | 로그인한 계정의 요금제로 쓸 수 있는 모델(`/v1/models`의 visibility=list) | ChatGPT 로그인(OAuth 루프백 127.0.0.1 + PKCE, 비밀값 없음, OpenAI 자동 등록). 늘 stream=true·store=false, temperature 등은 보내지 않음. 토큰은 OS 보안 저장소, 1시간마다 갱신 |
 
 모델 선택 방식에서 고를 수 있는 GPT 모델은 POSTECH 게이트웨이가 허용하는 목록입니다. 가격은 OpenAI 공개 가격(입력/출력 100만 토큰당, USD)이며, 학교 계정의 실제 과금·한도는 POSTECH GenAI 콘솔에서 확인하세요.
 
@@ -494,7 +496,7 @@ Linux AppImage는 `libportaudio2`와 [appimagetool](https://github.com/AppImage/
 
 ## 배포
 
-안드로이드 APK는 `android/`에서 `./gradlew assembleRelease`(JDK 17, Android SDK, Python 3.11 필요)로 빌드합니다. 결과는 `android/app/build/outputs/apk/release/app-release.apk`입니다. 모든 빌드는 저장소의 공용 키(`android/app/poschat-shared.keystore`)로 서명해 덮어 설치가 되게 합니다. 공개 스토어에 올릴 때는 따로 보관한 키로 바꾸세요.
+안드로이드 APK는 `android/`에서 `./gradlew assembleRelease`(JDK 17, Android SDK, Python 3.11 필요)로 빌드합니다. 결과는 `android/app/build/outputs/apk/release/app-release.apk`입니다. 2.9.7부터 저장소에 서명 키를 두지 않습니다(예전 공용 키는 비밀번호가 공개돼 폐기). 배포용 APK는 저장소 밖에 보관한 키를 `POSCHAT_ANDROID_KEYSTORE`·`POSCHAT_ANDROID_KEYSTORE_PASSWORD`·`POSCHAT_ANDROID_KEY_ALIAS`·`POSCHAT_ANDROID_KEY_PASSWORD` 환경 변수로 알려 줄 때만 서명됩니다.
 
 설치 파일은 GitHub Releases에 올립니다. `.github/workflows/build.yml`이 Windows·macOS·Linux(AppImage) 빌드와 플랫폼별 검증을 자동으로 수행합니다(Android APK는 2026-10-26부터 CI에서 빌드·배포하지 않습니다).
 
