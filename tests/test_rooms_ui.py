@@ -4,6 +4,7 @@
 실제 회원 서버(server/accounts, 로컬 HTTP)를 띄우고, 두 회원이 한 기기에서 번갈아 로그인한다."""
 import importlib.util
 import os
+from pathlib import Path
 import sys
 import tempfile
 import threading
@@ -41,7 +42,9 @@ class RoomsUiTests(unittest.TestCase):
         cls.isolation = isolated_app_dir()
         data_dir = cls.isolation.__enter__()
         cls.tmp = tempfile.TemporaryDirectory()
+        import storage
         cls.patches = [patch.dict(acc.SCRYPT, FAST), patch.dict(e2e.SCRYPT, FAST),
+                       patch.object(storage, "SESSIONS_DIR", Path(data_dir) / "sessions"),
                        patch.object(rooms.RoomHub, "start", lambda self: None)]
         for p in cls.patches:
             p.start()
@@ -156,7 +159,10 @@ class RoomsUiTests(unittest.TestCase):
                 self.assertEqual(page.locator(".msg.user.from-other").count(), 0)   # 내 메시지는 보낸 사람 표시 없음
                 self.assertEqual(page.locator(".msg.assistant .room-from").count(), 0)   # 내 에이전트의 답
                 self.assertIn("pandas", page.inner_text(".msg.assistant"))
-                self.assertTrue(page.locator(".room-banner button:has-text('폴더 열기')").is_visible())
+                # 2.9.6 공유 드라이브: 오른쪽 패널에 폴더 트리(보낸 파일·에이전트 결과)
+                page.wait_for_selector("#drive-panel:not([hidden]) .drive-row.file:has-text('plot.png')")
+                page.wait_for_selector(".drive-row.dir:has-text('받은 파일')")
+                self.assertTrue(page.locator(".drive-row.file:has-text('chart.png')").is_visible())
                 self.shot(page, "3-member-answered")
                 for sel in ("#btn-share", "#ws-chip"):                      # 작업 폴더 바꾸기·공유는 숨김
                     self.assertFalse(self.visible(page, sel), sel)
@@ -179,7 +185,25 @@ class RoomsUiTests(unittest.TestCase):
                 page.wait_for_selector(".msg.assistant .room-from")
                 self.assertEqual(page.inner_text(".msg.assistant .room-from"), "b@example.com의 에이전트")
                 page.wait_for_selector(".msg.assistant .msg-files .file-img img[src^='data:']")
+                page.wait_for_selector("#drive-panel:not([hidden]) .drive-row.file:has-text('plot.png')")
+                self.assertIn("b@example.com", page.get_attribute(".drive-row.file:has-text('plot.png')", "title"))
+                notes = os.path.join(self.tmp.name, "회의록.md")
+                with open(notes, "w", encoding="utf-8") as f:
+                    f.write("# 회의록")
+                page.set_input_files("#drive-file", notes)                      # 패널에서 올리기
+                page.wait_for_selector(".drive-row.file:has-text('회의록.md')")
+                page.wait_for_selector("#drive-foot:has-text('모두와 같음')")
+                page.click(".drive-row.dir:has-text('받은 파일')")              # 폴더 접기
+                page.wait_for_selector(".drive-row.file:has-text('chart.png')", state="detached")
                 self.shot(page, "4-host-room")
+                page.click("#drive-close")                                       # 닫으면 오른쪽 가장자리의 탭만
+                self.assertTrue(self.visible(page, "#drive-tab"))
+                self.assertFalse(self.visible(page, "#drive-panel"))
+                self.shot(page, "4b-drive-tab")
+                page.click("#drive-tab")
+                page.wait_for_selector("#drive-panel:not([hidden])")
+                page.click(".room-banner button:has-text('공유 드라이브')")      # 띠의 버튼으로도 열고 닫는다
+                self.assertFalse(self.visible(page, "#drive-panel"))
 
                 # 휴대폰 폭: 방 대화와 일반 대화(버튼 다섯 개) 모두 위쪽 막대가 넘치지 않는다
                 for width in (390, 360):
@@ -191,6 +215,8 @@ class RoomsUiTests(unittest.TestCase):
                 self.shot(page, "6-narrow-room")
                 page.evaluate("async () => { await newThread(); }")
                 self.assertEqual(page.get_attribute("#input", "placeholder"), "무엇이든 물어보세요")
+                self.assertFalse(self.visible(page, "#drive-panel"))           # 일반 대화에는 드라이브가 없다
+                self.assertFalse(self.visible(page, "#drive-tab"))
                 self.assertTrue(self.visible(page, "#btn-attach"))
                 for width in (390, 360):
                     page.set_viewport_size({"width": width, "height": 800})

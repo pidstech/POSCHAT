@@ -713,9 +713,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         import account
         import e2e
         import rooms
+        import room_drive
         try:
             return {"ok": True, **(fn() or {})}
-        except (account.AccountError, rooms.RoomError, e2e.E2EError) as e:
+        except (account.AccountError, rooms.RoomError, e2e.E2EError, room_drive.DriveError) as e:
             return {"ok": False, "error": str(e)}
         except OSError as e:
             return {"ok": False, "error": f"파일을 다루지 못했습니다: {type(e).__name__}"}
@@ -772,6 +773,96 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             folder = hub.open_folder(thread_id)
             open_path(str(folder))
             return {"path": str(folder)}
+        return self._room_call(go)
+
+    # ---- 2.9.6 공유 드라이브(오른쪽 패널) ----
+
+    def room_drive(self, thread_id, sync=False):
+        """패널에 보일 공유 드라이브 목록. sync면 지금 서버와 맞춘 뒤(패널을 열 때)."""
+        hub = self._rooms()
+
+        def go():
+            rid, d = hub.drive_of(thread_id)
+            if sync:
+                try:
+                    d.sync()
+                except Exception:      # 오프라인이어도 이 PC의 사본은 보인다
+                    pass
+            return {**d.listing(), "folder": str(d.folder)}
+        return self._room_call(go)
+
+    def room_drive_open(self, thread_id, path=""):
+        """파일은 기본 앱으로, 폴더(빈 경로는 드라이브 맨 위)는 파일 탐색기로 연다."""
+        hub = self._rooms()
+
+        def go():
+            target = hub.open_folder(thread_id) if not path else hub.drive_of(thread_id)[1].local_file(path)
+            if not target.exists():
+                import room_drive
+                raise room_drive.DriveError("이 PC에 아직 없습니다(받는 중). 잠시 뒤 다시 여세요.")
+            open_path(str(target))
+            return {}
+        return self._room_call(go)
+
+    def room_drive_reveal(self, thread_id, path=""):
+        """파일이 있는 폴더를 연다."""
+        hub = self._rooms()
+
+        def go():
+            target = hub.open_folder(thread_id) if not path else hub.drive_of(thread_id)[1].local_file(path)
+            folder = target if target.is_dir() else target.parent
+            folder.mkdir(parents=True, exist_ok=True)
+            open_path(str(folder))
+            return {}
+        return self._room_call(go)
+
+    def room_drive_delete(self, thread_id, path):
+        """파일이나 폴더를 공유 드라이브에서 지운다(모든 참가자에게서)."""
+        hub = self._rooms()
+
+        def go():
+            rid, d = hub.drive_of(thread_id)
+            d.remove(path)
+            hub.drive_after_change(thread_id, rid, d)
+            return {}
+        return self._room_call(go)
+
+    def room_drive_upload(self, thread_id, upload_id, folder, name, offset, data_b64, last):
+        """화면에서 고르거나 끌어 놓은 파일을 조각으로 받아 공유 드라이브의 folder에 둔다(같은 이름이 있으면 '이름 (2)')."""
+        import base64
+        import re as _re
+        import room_drive
+        hub = self._rooms()
+
+        def go():
+            rid, d = hub.drive_of(thread_id)
+            if not _re.fullmatch(r"[A-Za-z0-9_-]{8,64}", str(upload_id or "")):
+                raise room_drive.DriveError("잘못된 요청입니다.")
+            stage = d.folder / ".poschat" / "upload" / str(upload_id)
+            stage.parent.mkdir(parents=True, exist_ok=True)
+            size = stage.stat().st_size if stage.exists() else 0
+            if int(offset) == 0 and size:
+                stage.unlink()
+                size = 0
+            if size != int(offset):
+                stage.unlink(missing_ok=True)
+                raise room_drive.DriveError("파일을 받는 중 순서가 어긋났습니다. 다시 올리세요.")
+            chunk = base64.b64decode(data_b64 or "")
+            if size + len(chunk) > room_drive.FILE_BYTES:
+                stage.unlink(missing_ok=True)
+                raise room_drive.DriveError(f"파일이 너무 큽니다(공유 드라이브는 파일당 {room_drive.FILE_BYTES // 1024 // 1024}MB까지).")
+            with open(stage, "ab") as f:
+                f.write(chunk)
+            if not last:
+                return {}
+            base = room_drive.clean_dir(folder)
+            fname = room_drive.clean_dir(name).split("/")[-1] or "file"
+            with d.lock:
+                dest = room_drive.unique_dest(d.folder, f"{base}/{fname}" if base else fname)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(stage, dest)
+            hub.drive_after_change(thread_id, rid, d)
+            return {"path": room_drive.norm(dest.relative_to(d.folder).as_posix())}
         return self._room_call(go)
 
     def room_focus(self, thread_id=""):
@@ -2185,7 +2276,9 @@ def selftest():
     lines.append(f"crypto: {sync.selfcheck()}")
     import e2e
     import member_mail  # noqa: F401  2.9.3 회원 우편(대화 공유·에이전트 우편)이 설치본에 들어 있는지
-    lines.append(f"mail: {e2e.selfcheck()}")
+    import room_drive   # 2.9.6 공용 작업 공간의 공유 드라이브
+    import rooms  # noqa: F401
+    lines.append(f"mail: {e2e.selfcheck()}" + ("" if room_drive.valid("자료/a.txt") else " FAIL drive"))
     manager = mcp_client.Manager()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         lines.append(f"rag: {rag.selfcheck(tmp)}")

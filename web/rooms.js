@@ -52,12 +52,13 @@ window.roomBanner = () => {
   const host = room.role === "host" ? "내가 호스트" : `호스트 ${room.host}`;
   return h("div", { class: "mail-banner room-banner" },
     h("span", {}, `👥 공용 작업 공간 · ${host} · 참가자 ${others.length}명`),
-    h("button", { class: "btn", type: "button", title: "이 공간의 파일(받은 파일·에이전트 결과)이 모이는 이 PC의 폴더를 엽니다",
-      onclick: async () => { const r = await api().room_open_folder(S.currentId); if (!r.ok) toast(r.error || "폴더를 열지 못했습니다"); } }, "📁 폴더 열기"),
+    window.driveToggle ? h("button", { class: "btn", type: "button", title: "모두가 함께 쓰는 파일(오른쪽 패널)",
+      onclick: () => driveToggle(!DRIVE.open) }, "📁 공유 드라이브") : null,
     h("button", { class: "btn", type: "button", onclick: () => showRooms(room.id) }, "관리"),
     h("small", { class: "mail-note" },
-      "내 메시지는 내 에이전트가 내 API 키(내 크레딧)로 답하고, 다른 사람의 메시지는 그 사람의 에이전트가 답합니다. 답과 📎 파일·결과 파일은 모두에게 보이고, "
-      + "이 PC의 공간 폴더에도 모입니다(파일당 10MB). 에이전트는 이 공간 폴더에서만 일하고 내 기억·다른 대화·커넥터는 쓰지 않으며, 명령 실행은 매번 내가 승인합니다."));
+      "내 메시지는 내 에이전트가 내 API 키(내 크레딧)로 답하고, 다른 사람의 메시지는 그 사람의 에이전트가 답합니다. "
+      + "파일은 오른쪽 공유 드라이브에 모이고, 누가 바꾸든 모두에게 같게 보입니다(파일당 10MB). 에이전트는 이 드라이브에서만 일하고 "
+      + "내 기억·다른 대화·커넥터는 쓰지 않으며, 명령 실행은 매번 내가 승인합니다."));
 };
 
 async function showRooms(focusId) {
