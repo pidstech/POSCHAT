@@ -414,13 +414,65 @@ function renderThreadModel() {
   if (!select || !picker) return;
   const mode = S.config.api_mode || "chat_completions";
   picker.hidden = !S.thread || mode === "a1";
-  if (picker.hidden) return;
+  if (picker.hidden) return renderThreadEffort();
   const models = modeModels();
   select.replaceChildren(...models.map((m) => h("option", { value: m.id }, m.label)));
   // 대화에 저장된 모델이 지금 API 방식에 없으면(방식을 바꾼 경우) 그 방식의 기본 모델을 보인다(보낼 때도 같다)
   const selected = S.thread.model;
   select.value = models.some((m) => m.id === selected) ? selected : modeDefaultModel();
   select.disabled = S.busy;
+  renderThreadEffort();
+}
+
+/* 2.9.3 회원 베타: 추론 강도를 위쪽 막대의 모델 옆에서 고른다(모든 대화에 적용, 다음 메시지부터).
+   추론 강도를 받지 않는 모델(로컬·GPT-4 계열·이전 Claude)에서는 흐리게 두고 이유를 알린다. api.py의 규칙과 같다 */
+const TOP_EFFORTS = [["", "자동"], ["low", "낮게"], ["medium", "보통"], ["high", "깊게"], ["max", "최대"]];
+const EFFORT_TIP = "추론 강도 (회원 베타): 모델이 답하기 전에 얼마나 깊게 생각할지 정합니다. 깊을수록 어려운 문제에 강하지만 느리고 토큰을 더 씁니다. "
+  + "모든 대화에 적용되며 다음 메시지부터 바뀝니다. '자동'은 앱 기본값입니다.";
+
+function effortApplies(model, mode) {
+  const m = String(model || "").toLowerCase();
+  if (!m || m.startsWith("local:")) return false;
+  if (m === "auto") return true;
+  if (mode === "anthropic") return /^claude-(opus|sonnet|haiku|fable|mythos)-5/.test(m);
+  return !m.startsWith("gpt-4") && !m.startsWith("chatgpt") && !m.includes("-chat");
+}
+
+function renderThreadEffort() {
+  const picker = $("#thread-effort-picker");
+  const select = $("#thread-effort");
+  if (!picker || !select) return;
+  const mode = S.config.api_mode || "chat_completions";
+  const st = S.member;
+  picker.hidden = !S.thread || mode === "a1" || !(st && st.signed_in && (st.features || []).includes("reasoning"));
+  if (picker.hidden) return;
+  if (!select.options.length) {
+    select.append(...TOP_EFFORTS.map(([v, t]) => h("option", { value: v }, t)));
+    select.addEventListener("change", async () => {
+      const r = await api().set_beta_reasoning(select.value, null);
+      if (!r.ok) { toast(r.error || "추론 강도를 바꾸지 못했습니다"); return renderThreadEffort(); }
+      S.member = { ...S.member, ...r };
+      toast(`추론 강도: ${select.options[select.selectedIndex].text} (다음 메시지부터)`);
+    });
+  }
+  select.value = (st.reasoning || [""])[0] || "";
+  const model = $("#thread-model")?.value || (S.thread && S.thread.model) || "";
+  const ok = effortApplies(model, mode);
+  select.disabled = !ok;
+  picker.classList.toggle("muted", !ok);
+  picker.title = ok ? EFFORT_TIP : "이 모델은 추론 강도를 받지 않습니다(로컬 모델·GPT-4 계열·이전 Claude). 고른 값은 받는 모델에서 쓰입니다.";
+}
+
+/* 회원 상태가 바뀌면(앱 시작·설정에서 로그인·로그아웃·탈퇴) 추론 강도 선택과 공유·우편함 버튼을 다시 맞춘다 */
+function memberChanged(st) {
+  if (!st || st.ok === false) return;
+  S.member = st.signed_in ? st : null;
+  renderThreadEffort();
+  if (window.mailMemberChanged) mailMemberChanged(S.member);
+}
+
+async function refreshMember(force = false) {
+  try { memberChanged(await api().account_status(force)); } catch (e) { /* 회원 기능은 선택 — 조용히 넘어간다 */ }
 }
 
 // PO노트·도구·코드 화면에서 채팅으로 돌아온다(코드의 열린 탭·저장하지 않은 내용은 그대로 남는다)
@@ -728,6 +780,8 @@ function renderMessages() {
         : "에이전트를 켜면 이 대화 전용 폴더에서 파일을 만들고 다룹니다";
     box.append(h("div", { class: "empty" }, h("h1", {}, "무엇을 도와드릴까요?"), h("p", {}, sub), sug));
   } else {
+    const banner = window.mailBanner ? mailBanner() : null;   // 2.9.3 공유받은 대화·에이전트 요청 대화
+    if (banner) box.append(banner);
     for (const m of msgs) placeMessage(box, m, null);
   }
   if (S.busy && S.busyThread === S.currentId) box.append(typingNode());
@@ -1884,13 +1938,11 @@ function showMcp() {
 /* ---------- 2.9.1 POSCHAT 회원(선택): 고급 베타 기능 ---------- */
 // 회원이 아니어도 모든 기본 기능은 그대로. 로그인하면 베타 기능(지금은 추론 강도·빠른 모드)이 열린다.
 // 비밀번호는 서버(HTTPS)로만 보내고 저장하지 않는다. 토큰은 OS 보안 저장소에 둔다.
-const EFFORT_LABELS = [["", "자동 (앱 기본값)"], ["low", "빠르게 — 짧게 생각"], ["medium", "보통"],
-  ["high", "깊게 — 오래 생각"], ["max", "최대 — 가장 깊게(느리고 비쌈)"]];
-
 function accountSettingsField() {
   const box = h("div", { class: "field account-field" }, h("label", {}, "POSCHAT 회원 (베타 기능)"),
     h("small", {}, "불러오는 중..."));
   const render = (st) => {
+    memberChanged(st);   // 2.9.3 위쪽 막대의 추론 강도·공유·우편함
     box.replaceChildren(h("label", {}, "POSCHAT 회원 (베타 기능)"));
     if (!st || !st.signed_in) {
       const email = h("input", { type: "email", placeholder: "이메일", autocomplete: "username", maxlength: 254 });
@@ -1918,25 +1970,20 @@ function accountSettingsField() {
       return;
     }
     const reasoning = (st.features || []).includes("reasoning");
-    const [effort, fast] = st.reasoning || ["", false];
-    const sel = h("select", {}, ...EFFORT_LABELS.map(([v, t]) => h("option", { value: v }, t)));
-    sel.value = effort || "";
-    const fastBox = h("input", { type: "checkbox" });
+    const fast = (st.reasoning || ["", false])[1];
+    const fastBox = h("input", { type: "checkbox", style: "width:auto;margin:0 8px 0 0" });
     fastBox.checked = !!fast;
-    const save = async (patch) => {
-      const r = await api().set_beta_reasoning(patch.effort ?? null, patch.fast ?? null);
+    fastBox.addEventListener("change", async () => {
+      const r = await api().set_beta_reasoning(null, fastBox.checked);
       toast(r.ok ? "베타 설정을 저장했습니다" : (r.error || "저장하지 못했습니다"));
-    };
-    sel.addEventListener("change", () => save({ effort: sel.value }));
-    fastBox.addEventListener("change", () => save({ fast: fastBox.checked }));
+      if (r.ok) memberChanged({ ok: true, ...r });
+    });
     box.append(
       h("div", { class: "row", style: "align-items:center" },
         h("small", { style: "flex:1;margin:0" }, `${st.email}로 로그인됨`),
         h("button", { class: "btn", type: "button", onclick: async () => render(await api().account_auth("logout")) }, "로그아웃")),
       reasoning ? h("div", { style: "margin-top:8px" },
-        h("label", { style: "font-weight:500" }, "추론 강도 (베타)"), sel,
-        h("small", {}, "모델이 답하기 전에 얼마나 깊게 생각할지 정합니다. 깊을수록 어려운 문제에 강하지만 느리고 토큰을 더 씁니다. ",
-          "Claude·GPT 계열에 적용되며, 받지 않는 모델에서는 자동으로 빠집니다."),
+        h("small", {}, "추론 강도(얼마나 깊게 생각할지)는 대화 화면 위쪽의 모델 옆 '추론'에서 바꿉니다."),
         h("label", { style: "display:flex;align-items:center;font-weight:400;cursor:pointer;margin-top:6px" }, fastBox,
           "빠른 모드 (Claude Opus 5.5 전용, 비용 2배)"),
         h("small", {}, "같은 모델을 더 빠른 출력 속도로 부릅니다. 개인 Claude API 키로 Opus 5.5를 쓸 때만 적용되고, 한도에 걸리면 보통 속도로 다시 보냅니다."))
@@ -2392,6 +2439,7 @@ function bindUI() {
       return;
     }
     S.thread = thread;
+    renderThreadEffort();   // 2.9.3 모델에 따라 추론 강도 선택을 켜고 끈다
     S.threads = await api().list_threads();
     renderSidebar();
   });
@@ -2420,6 +2468,7 @@ async function init() {
   if (S.threads.length) await openThread(S.threads[0].id, false);
   else await newThread(false);
   updateSend();
+  refreshMember();   // 2.9.3 회원 베타(추론 강도·대화 공유·우편함). 로그인하지 않았으면 아무것도 보이지 않는다
   if (!state.config.has_key) showSettings();
   // 새 버전 확인(설정에서 끌 수 있고 6시간에 한 번). 실패해도 사용에 지장이 없으므로 알리지 않는다.
   api().check_for_updates(false).then((r) => { if (r.available) offerUpdate(r); }).catch(() => {});

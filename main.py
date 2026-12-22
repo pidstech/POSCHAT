@@ -585,6 +585,152 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         except account.AccountError as e:
             return {"ok": False, "error": str(e)}
 
+    # ---- 2.9.3 회원 베타: 우편(대화 공유·에이전트 우편) ----
+
+    def account_setup_keys(self, password):
+        """우편 암호 키를 이 기기에 준비한다(서버에 잠긴 키가 있으면 비밀번호로 열고, 없으면 만든다)."""
+        import account
+        try:
+            return {"ok": True, **account.setup_keys(self._config, str(password))}
+        except Exception as e:      # AccountError, 암호 라이브러리 문제
+            return {"ok": False, "error": str(e) or "암호 키를 준비하지 못했습니다."}
+
+    def share_thread(self, thread_id, emails, note=""):
+        import account
+        import member_mail
+
+        thread = storage.load_thread(thread_id)
+        if thread is None:
+            return {"ok": False, "error": "대화를 찾지 못했습니다."}
+        targets = [e.strip() for e in str(emails or "").replace(";", ",").split(",") if e.strip()][:5]
+        if not targets:
+            return {"ok": False, "error": "받는 사람 이메일을 입력하세요."}
+        try:
+            payload = member_mail.share_payload(thread, note)
+        except member_mail.MailError as e:
+            return {"ok": False, "error": str(e)}
+        sent, errors = [], []
+        for to in targets:
+            try:
+                sent.append(account.send_mail(self._config, to, "share", payload))
+            except account.AccountError as e:
+                errors.append(f"{to}: {e}")
+        return {"ok": bool(sent), "sent": sent, "errors": errors, "error": "; ".join(errors)}
+
+    def mail_check(self):
+        """우편함 확인. 에이전트 답장은 보낸 대화에 바로 붙이고 지운다. 나머지(공유·요청)는 사용자가 고를 때까지 남긴다."""
+        import account
+        import member_mail
+
+        try:
+            items = account.inbox(self._config)
+        except account.AccountError as e:
+            return {"ok": False, "error": str(e), "items": []}
+        pending, applied = [], 0
+        for item in items:
+            if item["kind"] == "agent":
+                try:
+                    sender, _, payload = account.open_mail(self._config, item["id"])
+                except account.AccountError as e:
+                    pending.append({**item, "error": str(e)})
+                    continue
+                if payload.get("type") == "agent_reply":
+                    try:
+                        with self._lock:
+                            thread_id, _ = member_mail.apply_reply(sender, payload)
+                        account.delete_mail(self._config, item["id"])
+                        applied += 1
+                        self._push({"type": "thread_changed", "thread_id": thread_id})
+                    except (member_mail.MailError, account.AccountError):
+                        pending.append(item)
+                    continue
+                pending.append({**item, "type": payload.get("type"), "preview": member_mail.preview("agent", payload)})
+            else:
+                pending.append({**item, "type": "share"})
+        if applied:
+            self._push({"type": "threads_changed"})
+        return {"ok": True, "items": pending, "replies": applied}
+
+    def mail_preview(self, mail_id):
+        import account
+        import member_mail
+        try:
+            sender, kind, payload = account.open_mail(self._config, mail_id)
+        except account.AccountError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "from": sender, "kind": kind, "type": payload.get("type"), "preview": member_mail.preview(kind, payload)}
+
+    def mail_accept(self, mail_id):
+        """공유는 새 대화로 받고, 에이전트 요청은 새 대화에서 내 에이전트에게 맡긴다(전용 폴더, 평소의 승인 규칙)."""
+        import account
+        import member_mail
+        try:
+            sender, kind, payload = account.open_mail(self._config, mail_id)
+            if payload.get("type") == "share":
+                thread = member_mail.import_share(sender, payload)
+                prompt = None
+            elif payload.get("type") == "agent_request":
+                thread, prompt = member_mail.start_request_thread(sender, payload)
+                thread["workspace_chosen"] = True      # 외부 요청은 이 대화 전용 폴더에서만 일한다
+                storage.save_thread(thread)
+            else:
+                return {"ok": False, "error": "알 수 없는 우편입니다."}
+            account.delete_mail(self._config, mail_id)
+        except (account.AccountError, member_mail.MailError) as e:
+            return {"ok": False, "error": str(e)}
+        self._push({"type": "threads_changed"})
+        result = {"ok": True, "thread_id": thread["id"]}
+        if prompt:
+            result["send"] = self.send(thread["id"], prompt, True)
+        return result
+
+    def mail_delete(self, mail_id):
+        import account
+        try:
+            account.delete_mail(self._config, mail_id)
+            return {"ok": True}
+        except account.AccountError as e:
+            return {"ok": False, "error": str(e)}
+
+    def _agent_mail_sender(self, thread_id, thread):
+        """2.9.3: 에이전트의 agent_mail 도구. 회원이고 우편 키가 있을 때만."""
+        import account
+        import member_mail
+
+        if not (account.has_feature(self._config, "agents") and account.has_keys()):
+            return None
+
+        def send(to, text):
+            payload = member_mail.request_payload(text, thread_id, (thread or {}).get("title", ""))
+            sent = account.send_mail(self._config, to, "agent", payload)
+            member_mail.record_sent(thread_id, sent)
+            return sent
+        return send
+
+    def agent_reply(self, thread_id, text):
+        """에이전트 요청 대화의 답장을 요청한 회원에게 보낸다(사용자가 읽고 고친 글)."""
+        import account
+        import member_mail
+
+        thread = storage.load_thread(thread_id)
+        req = (thread or {}).get("agent_request") or {}
+        if not req.get("from"):
+            return {"ok": False, "error": "에이전트 요청 대화가 아닙니다."}
+        if not str(text or "").strip():
+            return {"ok": False, "error": "보낼 내용이 없습니다."}
+        try:
+            account.send_mail(self._config, req["from"], "agent", member_mail.reply_payload(text, req.get("reply_to")))
+        except account.AccountError as e:
+            return {"ok": False, "error": str(e)}
+        with self._lock:
+            thread = storage.load_thread(thread_id)
+            if thread:
+                thread["agent_request"]["replied"] = True
+                thread["messages"].append(storage.make_message("tool", f"📨 {req['from']}에게 답장을 보냈습니다",
+                                                               detail=str(text)[:20000]))
+                storage.save_thread(thread)
+        return {"ok": True}
+
     def set_beta_reasoning(self, effort=None, fast=None):
         import account
         try:
@@ -1710,6 +1856,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             # 1.18.1: 웹 검색·읽기·논문 찾기(기능 끄기 또는 Local Only의 외부 도구 막기면 없음)
             web=connectors.feature_enabled(self._config, "web") and not block_tools,
             desktop=desktop_agent_,
+            agent_mail=self._agent_mail_sender(thread_id, thread) if agent_mode and not block_tools else None,
         )
         started, outcome = time.monotonic(), "done"
         try:
@@ -1894,6 +2041,9 @@ def selftest():
     import rag
     import sync
     lines.append(f"crypto: {sync.selfcheck()}")
+    import e2e
+    import member_mail  # noqa: F401  2.9.3 회원 우편(대화 공유·에이전트 우편)이 설치본에 들어 있는지
+    lines.append(f"mail: {e2e.selfcheck()}")
     manager = mcp_client.Manager()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         lines.append(f"rag: {rag.selfcheck(tmp)}")

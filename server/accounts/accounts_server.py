@@ -35,8 +35,16 @@ SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,185}\.[A-Za-z]{2,24}$")
 PW_MIN, PW_MAX = 10, 200
 LOCK_AFTER, LOCK_SECONDS = 10, 15 * 60
-LIMITS = {"signup": (5, 3600), "login": (20, 15 * 60), "delete": (10, 15 * 60)}
-FEATURES = ["reasoning"]          # 지금 회원에게 열린 베타 기능
+LIMITS = {"signup": (5, 3600), "login": (20, 15 * 60), "delete": (10, 15 * 60),
+          "lookup": (120, 3600), "send": (60, 3600)}
+FEATURES = ["reasoning", "share", "agents"]   # 지금 회원에게 열린 베타 기능(2.9.3: 대화 공유·에이전트 우편)
+# 2.9.3 우편함(대화 공유·에이전트 우편). 서버는 암호문만 보관한다(종단간 암호화: 받는 사람 기기에서만 풀린다).
+MAX_MAIL_BODY = 4 * 1024 * 1024   # 암호문(base64) 한 통
+MAIL_DAYS = 30
+INBOX_MAX, INBOX_MAX_BYTES = 200, 64 * 1024 * 1024
+MAIL_KINDS = ("share", "agent")
+KEY_RE = re.compile(r"^[A-Za-z0-9+/=_-]{16,400}$")
+MAIL_ID_RE = re.compile(r"^inbox/(\d{1,12})(/delete)?$")
 GENERIC_LOGIN = "이메일 또는 비밀번호가 올바르지 않습니다."
 
 
@@ -118,6 +126,14 @@ class Store:
                 hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 created INTEGER NOT NULL, expires INTEGER NOT NULL, last_used INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS tokens_user ON tokens(user_id);
+            CREATE TABLE IF NOT EXISTS keys(
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                public TEXT NOT NULL, wrapped TEXT NOT NULL, salt TEXT NOT NULL, updated INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS mail(
+                id INTEGER PRIMARY KEY, to_user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                from_email TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, size INTEGER NOT NULL,
+                created INTEGER NOT NULL, expires INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS mail_to ON mail(to_user);
         """)
         try:
             os.chmod(path, 0o600)
@@ -261,6 +277,103 @@ class Accounts:
         return 200, {"ok": True}
 
 
+# ---- 2.9.3 키·우편함 (서버는 공개키와 암호문만 다룬다) ----
+
+def _key_field(body, name, limit=400):
+    value = body.get(name)
+    if not isinstance(value, str) or not KEY_RE.match(value) or len(value) > limit:
+        raise ApiError(400, "키 형식이 올바르지 않습니다.")
+    return value
+
+
+def _mail_methods(cls):
+    def set_keys(self, token, body):
+        row = self.authed(token)
+        public, wrapped, salt = (_key_field(body, "public"), _key_field(body, "wrapped"), _key_field(body, "salt"))
+        self.store.q("INSERT INTO keys(user_id, public, wrapped, salt, updated) VALUES(?,?,?,?,?) "
+                     "ON CONFLICT(user_id) DO UPDATE SET public=excluded.public, wrapped=excluded.wrapped, "
+                     "salt=excluded.salt, updated=excluded.updated", (row["id"], public, wrapped, salt, int(self.now())))
+        log("keys", row["id"])
+        return 200, {"ok": True}
+
+    def my_keys(self, token):
+        row = self.authed(token)
+        rows = self.store.q("SELECT public, wrapped, salt FROM keys WHERE user_id=?", (row["id"],))
+        if not rows:
+            raise ApiError(404, "아직 암호 키가 없습니다.")
+        return 200, dict(rows[0])
+
+    def lookup(self, token, body):
+        row = self.authed(token)
+        self.limits.hit("lookup", f"u{row['id']}")
+        try:
+            email = normalize_email(body.get("email"))
+        except ApiError:
+            raise ApiError(404, "받는 사람을 찾지 못했습니다(회원이 아니거나 공유를 켜지 않았습니다).")
+        rows = self.store.q("SELECT k.public FROM keys k JOIN users u ON u.id=k.user_id WHERE u.email=?", (email,))
+        if not rows:
+            raise ApiError(404, "받는 사람을 찾지 못했습니다(회원이 아니거나 공유를 켜지 않았습니다).")
+        return 200, {"email": email, "public": rows[0]["public"]}
+
+    def _purge(self):
+        self.store.q("DELETE FROM mail WHERE expires < ?", (int(self.now()),))
+
+    def send(self, token, body):
+        row = self.authed(token)
+        self.limits.hit("send", f"u{row['id']}")
+        kind, data = body.get("kind"), body.get("body")
+        if kind not in MAIL_KINDS or not isinstance(data, str) or not (16 <= len(data) <= MAX_MAIL_BODY):
+            raise ApiError(400, "잘못된 우편입니다.")
+        try:
+            to = normalize_email(body.get("to"))
+        except ApiError:
+            raise ApiError(404, "받는 사람을 찾지 못했습니다.")
+        self._purge()
+        now = int(self.now())
+
+        def run(con):
+            target = con.execute("SELECT u.id FROM users u JOIN keys k ON k.user_id=u.id WHERE u.email=?", (to,)).fetchone()
+            if not target:
+                raise ApiError(404, "받는 사람을 찾지 못했습니다(회원이 아니거나 공유를 켜지 않았습니다).")
+            n, total = con.execute("SELECT COUNT(*), COALESCE(SUM(size),0) FROM mail WHERE to_user=?", (target["id"],)).fetchone()
+            if n >= INBOX_MAX or total + len(data) > INBOX_MAX_BYTES:
+                raise ApiError(409, "받는 사람의 우편함이 가득 찼습니다.")
+            cur = con.execute("INSERT INTO mail(to_user, from_email, kind, body, size, created, expires) VALUES(?,?,?,?,?,?,?)",
+                              (target["id"], row["email"], kind, data, len(data), now, now + MAIL_DAYS * 86400))
+            return cur.lastrowid
+        mail_id = self.store.tx(run)
+        log(f"send_{kind}", row["id"])
+        return 200, {"ok": True, "id": mail_id}
+
+    def inbox(self, token):
+        row = self.authed(token)
+        self._purge()
+        rows = self.store.q("SELECT id, from_email, kind, size, created, expires FROM mail WHERE to_user=? ORDER BY id",
+                            (row["id"],))
+        return 200, {"items": [{"id": r["id"], "from": r["from_email"], "kind": r["kind"], "size": r["size"],
+                                "created": r["created"], "expires": r["expires"]} for r in rows]}
+
+    def mail_get(self, token, mail_id):
+        row = self.authed(token)
+        rows = self.store.q("SELECT id, from_email, kind, body, created FROM mail WHERE id=? AND to_user=?", (mail_id, row["id"]))
+        if not rows:
+            raise ApiError(404, "없는 우편입니다.")
+        r = rows[0]
+        return 200, {"id": r["id"], "from": r["from_email"], "kind": r["kind"], "body": r["body"], "created": r["created"]}
+
+    def mail_delete(self, token, mail_id):
+        row = self.authed(token)
+        self.store.q("DELETE FROM mail WHERE id=? AND to_user=?", (mail_id, row["id"]))
+        return 200, {"ok": True}
+
+    for f in (set_keys, my_keys, lookup, _purge, send, inbox, mail_get, mail_delete):
+        setattr(cls, f.__name__, f)
+    return cls
+
+
+_mail_methods(Accounts)
+
+
 def log(event, user_id):
     print(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {event} user={user_id}", flush=True)
 
@@ -291,15 +404,15 @@ def make_handler(accounts):
             auth = self.headers.get("Authorization") or ""
             return auth[7:].strip() if auth.startswith("Bearer ") else ""
 
-        def _body(self):
+        def _body(self, limit=MAX_BODY):
             if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
                 raise ApiError(415, "JSON으로 보내 주세요.")
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 raise ApiError(400, "잘못된 요청입니다.")
-            if length <= 0 or length > MAX_BODY:
-                raise ApiError(413 if length > MAX_BODY else 400, "잘못된 요청입니다.")
+            if length <= 0 or length > limit:
+                raise ApiError(413 if length > limit else 400, "잘못된 요청입니다.")
             try:
                 data = json.loads(self.rfile.read(length).decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
@@ -315,6 +428,15 @@ def make_handler(accounts):
             name = path[len(PREFIX):]
             if method == "GET" and name == "me":
                 return accounts.me(self._token())
+            if method == "GET" and name == "keys":
+                return accounts.my_keys(self._token())
+            if method == "GET" and name == "inbox":
+                return accounts.inbox(self._token())
+            m = MAIL_ID_RE.match(name)
+            if m and method == "GET" and not m.group(2):
+                return accounts.mail_get(self._token(), int(m.group(1)))
+            if m and method == "POST" and m.group(2):
+                return accounts.mail_delete(self._token(), int(m.group(1)))
             if method == "POST":
                 if name == "signup":
                     return accounts.signup(self._ip(), self._body())
@@ -324,6 +446,13 @@ def make_handler(accounts):
                     return accounts.logout(self._token())
                 if name == "delete":
                     return accounts.delete(self._ip(), self._token(), self._body())
+                if name == "keys":
+                    return accounts.set_keys(self._token(), self._body())
+                if name == "lookup":
+                    return accounts.lookup(self._token(), self._body())
+                if name == "send":
+                    accounts.authed(self._token())          # 큰 본문은 로그인을 확인한 뒤에만 읽는다
+                    return accounts.send(self._token(), self._body(MAX_MAIL_BODY + 1024))
             raise ApiError(404, "없는 주소입니다.")
 
         def _handle(self, method):

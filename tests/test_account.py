@@ -38,7 +38,7 @@ class AccountTests(unittest.TestCase):
         raw = storage.CONFIG_PATH.read_text(encoding="utf-8")
         self.assertNotIn("pct_abc", raw)
         self.assertNotIn("pass-word-123", raw)
-        self.assertEqual(req.call_args[0][:2], ("POST", "login"))
+        self.assertEqual(req.call_args_list[0][0][:2], ("POST", "login"))
 
     def test_https_only(self):
         self.assertTrue(account.BASE_URL.startswith("https://"))

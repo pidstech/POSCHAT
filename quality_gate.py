@@ -35,7 +35,8 @@ AGENT_ACTIONS = {"list", "read", "search", "write", "edit", "run", "done", "reca
                  "glob", "multi_edit", "job_output", "job_stop", "web_search", "web_fetch", "web_download", "paper_search",
                  # 2.5 컴퓨터 조작(desktop_agent)
                  "desktop_screenshot", "desktop_click", "desktop_move", "desktop_drag", "desktop_type", "desktop_key",
-                 "desktop_scroll", "desktop_wait", "desktop_windows", "desktop_focus"}
+                 "desktop_scroll", "desktop_wait", "desktop_windows", "desktop_focus",
+                 "agent_mail"}   # 2.9.3 회원 베타: 다른 회원의 에이전트에게 요청
 
 
 @dataclass
