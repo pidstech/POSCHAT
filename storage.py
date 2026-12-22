@@ -557,6 +557,8 @@ def search_threads(query, exclude_id=None, limit=3, min_score=0.35, min_shared=4
             m = thread["messages"][idx]
         except (OSError, json.JSONDecodeError, KeyError, IndexError):
             continue  # 찾는 사이에 대화가 바뀌었다
+        if m.get("shared") or m.get("agent_mail") or thread.get("agent_request"):
+            continue  # 2.9.3: 다른 회원이 보낸 글(공유·에이전트 우편)은 다른 대화의 참고로 끌어오지 않는다
         out.append({"thread_id": tid, "title": thread.get("title", ""), "role": role,
                     "content": m["content"], "ts": m.get("ts", 0), "score": round(score, 2)})
     return out

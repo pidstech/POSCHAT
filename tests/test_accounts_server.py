@@ -37,7 +37,7 @@ class AccountsTests(unittest.TestCase):
         status, s = self.acc.signup("1.1.1.1", {"email": "A@Example.COM", "password": "correct horse 1"})
         self.assertEqual(status, 201)
         self.assertEqual(s["email"], "a@example.com")
-        self.assertEqual(s["features"], ["reasoning"])
+        self.assertEqual(s["features"], acc.FEATURES)
         raw = sqlite3.connect(os.path.join(self.tmp.name, "a.sqlite3"))
         pw = raw.execute("SELECT pw FROM users").fetchone()[0]
         self.assertTrue(pw.startswith("scrypt$"))
@@ -119,7 +119,7 @@ class AccountsTests(unittest.TestCase):
             status, data, headers = call("signup", body)
             self.assertEqual(status, 201)
             self.assertEqual(headers["Cache-Control"], "no-store")
-            self.assertEqual(call("me", token=data["token"])[1]["features"], ["reasoning"])
+            self.assertEqual(call("me", token=data["token"])[1]["features"], acc.FEATURES)
             self.assertEqual(call("signup", body, ctype="text/plain")[0], 415)
             self.assertEqual(call("signup", b"x" * 5000)[0], 413)
             self.assertEqual(call("me")[0], 401)

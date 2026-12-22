@@ -14,6 +14,8 @@ import storage
 
 BASE_URL = "https://pidstech.com/api/account/"
 TOKEN_KEY = "account:token"
+MAIL_MAX = 4 * 1024 * 1024                # 서버의 MAX_MAIL_BODY와 같다
+PRIVATE_KEY = "account:e2e_private"     # 2.9.3 우편 암호 개인키(이 기기의 보안 저장소에만)
 TIMEOUT = 15
 RECHECK_SECONDS = 6 * 3600
 EFFORTS = ("low", "medium", "high", "max")     # 화면: 빠르게·보통·깊게·최대
@@ -45,6 +47,8 @@ def _request(method, name, body=None, token=None):
     except ValueError:
         data = {}
     if r.status_code >= 400:
+        if r.status_code == 429 and not data.get("error"):    # nginx 속도 제한(본문이 JSON이 아님)
+            raise AccountError("요청이 너무 잦습니다. 잠시 뒤 다시 시도하세요.")
         raise AccountError(str(data.get("error") or f"회원 서버 오류 {r.status_code}"))
     return r.status_code, data
 
@@ -59,20 +63,122 @@ def _save(config, session):
 def signup(config, email, password):
     _, data = _request("POST", "signup", {"email": email, "password": password})
     _save(config, data)
+    _setup_keys_quietly(config, password)
     return status(config)
 
 
 def login(config, email, password):
     _, data = _request("POST", "login", {"email": email, "password": password})
     _save(config, data)
+    _setup_keys_quietly(config, password)
     return status(config)
 
 
-def _forget(config):
+# ---- 2.9.3 우편(대화 공유·에이전트 우편): 종단간 암호 키 ----
+
+def _setup_keys_quietly(config, password):
     try:
-        _secret().delete(TOKEN_KEY)
+        setup_keys(config, password)
     except Exception:
-        pass
+        pass   # 키는 우편을 쓸 때 다시 만든다(로그인 자체는 성공)
+
+
+def setup_keys(config, password):
+    """비밀번호로 서버의 잠긴 개인키를 열어 이 기기에 둔다. 서버에 키가 없으면 새로 만든다."""
+    import e2e
+
+    token = _token()
+    try:
+        _, keys = _request("GET", "keys", token=token)
+    except AccountError as e:
+        if "아직 암호 키가 없습니다" not in str(e):
+            raise
+        keys = None
+    if keys:
+        try:
+            private = e2e.unwrap(keys, password)
+        except e2e.E2EError as e:
+            raise AccountError(str(e)) from e
+    else:
+        made = e2e.new_keys(password)
+        _request("POST", "keys", {k: made[k] for k in ("public", "wrapped", "salt")}, token)
+        private = made["private"]
+    _secret().set(PRIVATE_KEY, private)
+    return status(config)
+
+
+def has_keys():
+    try:
+        return bool(_secret().get(PRIVATE_KEY))
+    except Exception:
+        return False
+
+
+def _token():
+    token = _secret().get(TOKEN_KEY)
+    if not token:
+        raise AccountError("로그인이 필요합니다.")
+    return token
+
+
+def _private():
+    private = _secret().get(PRIVATE_KEY)
+    if not private:
+        raise AccountError("우편 암호 키가 없습니다. 설정 → POSCHAT 회원에서 비밀번호를 한 번 확인해 주세요.")
+    return private
+
+
+def send_mail(config, to, kind, payload):
+    """payload를 받는 사람의 공개키로 봉인해 보낸다. 받는 사람 이메일(정규화된 것)."""
+    import e2e
+
+    feature = "share" if kind == "share" else "agents"
+    if not has_feature(config, feature):
+        raise AccountError("회원 베타 기능입니다. 로그인해 주세요.")
+    token = _token()
+    _private()     # 내 키가 있어야 답장·공유를 받을 수 있다
+    _, found = _request("POST", "lookup", {"email": str(to).strip()}, token)
+    try:
+        body = e2e.seal(payload, found["public"])
+    except e2e.E2EError as e:
+        raise AccountError(str(e)) from e
+    if len(body) > MAIL_MAX:
+        raise AccountError("보낼 내용이 너무 큽니다(암호화 뒤 4MB까지). 긴 대화는 나눠 보내세요.")
+    _request("POST", "send", {"to": found["email"], "kind": kind, "body": body}, token)
+    return found["email"]
+
+
+def inbox(config):
+    if not (has_feature(config, "share") or has_feature(config, "agents")):
+        return []
+    _, data = _request("GET", "inbox", token=_token())
+    return data.get("items") or []
+
+
+def open_mail(config, mail_id):
+    """(보낸 사람, 종류, 풀린 내용)."""
+    import e2e
+
+    _, data = _request("GET", f"inbox/{int(mail_id)}", token=_token())
+    try:
+        payload = e2e.open_sealed(data["body"], _private())
+    except e2e.E2EError as e:
+        raise AccountError(str(e)) from e
+    if not isinstance(payload, dict):
+        raise AccountError("알 수 없는 우편입니다.")
+    return data["from"], data["kind"], payload
+
+
+def delete_mail(config, mail_id):
+    _request("POST", f"inbox/{int(mail_id)}/delete", {}, _token())
+
+
+def _forget(config):
+    for key in (TOKEN_KEY, PRIVATE_KEY):
+        try:
+            _secret().delete(key)
+        except Exception:
+            pass
     config.pop("account", None)
     storage.save_config(config)
 
@@ -124,7 +230,7 @@ def refresh(config, force=False):
 def status(config):
     acc = config.get("account") or {}
     return {"signed_in": bool(acc.get("email")), "email": acc.get("email", ""),
-            "features": list(acc.get("features") or []),
+            "features": list(acc.get("features") or []), "mail_keys": bool(acc.get("email")) and has_keys(),
             "reasoning": reasoning_settings(config)}
 
 
