@@ -1,0 +1,7 @@
+# 릴리스 빌드용 입력(2.9.7 보안): 앱 의존성 + 빌드 도구. 아래 명령으로 해시가 붙은 잠금 파일을 만든다.
+#   uv pip compile --universal --python-version 3.12 --generate-hashes requirements-release.in -o requirements-release.lock
+-r requirements.txt
+pyinstaller
+pillow; sys_platform == "darwin"
+# sherpa-onnx 1.13.8의 일부 휠(Windows 등)은 sherpa-onnx-core를 따로 받는다. 휠마다 메타데이터가 달라 uv가 놓치므로 직접 적는다
+sherpa-onnx-core==1.13.8

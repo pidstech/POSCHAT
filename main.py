@@ -483,6 +483,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                 "model": self._config.get("model", DEFAULT_MODEL),
                 "anthropic_model": self._config.get("anthropic_model", api.DEFAULT_ANTHROPIC_MODEL),
                 "openai_model": self._config.get("openai_model", api.DEFAULT_OPENAI_MODEL),
+                "chatgpt_model": self._config.get("chatgpt_model", api.DEFAULT_CHATGPT_MODEL),
+                "chatgpt": self._chatgpt_public(),
                 "stream": self._config.get("stream", True),
                 "update_check": self._config.get("update_check", True),
                 "model_sync": self._config.get("model_sync", True),
@@ -504,6 +506,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             "anthropic_models_source": "server" if self._config.get("anthropic_server_models") else "builtin",
             "openai_models": [{"id": m, "label": label} for m, label in self._models(api.OPENAI_MODE)],
             "openai_models_source": "server" if self._config.get("openai_server_models") else "builtin",
+            "chatgpt_models": [{"id": m, "label": label} for m, label in self._models(api.CHATGPT_MODE)],
             "memory": storage.load_memory(),
             "attach_limits": {"max_bytes": attachments.MAX_BYTES, "max_files": attachments.MAX_FILES},
             "default_chat_completions_url": api.DEFAULT_CHAT_COMPLETIONS_URL,
@@ -800,6 +803,17 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             if not target.exists():
                 import room_drive
                 raise room_drive.DriveError("이 PC에 아직 없습니다(받는 중). 잠시 뒤 다시 여세요.")
+            if target.is_file():
+                # 2.9.7 보안: 다른 참가자가 올린 .exe·.lnk·.bat·매크로 문서 등은 기본 앱으로 열면 실행된다.
+                #  이미지·문서만 열고, 나머지는 실행하지 않고 내용(글)만 앱 안에서 보여 준다(첨부 열기와 같은 규칙).
+                suffix = target.suffix.lower()
+                if not (suffix in attachments.IMAGE_TYPES or (suffix in documents.DOCUMENT_EXTS and suffix not in MACRO_EXTS)):
+                    limit = 512 * 1024
+                    with open(target, "rb") as f:
+                        data = f.read(limit + 1)
+                    return {"name": target.name, "text": data[:limit].decode("utf-8", "replace"),
+                            "truncated": len(data) > limit,
+                            "note": "실행될 수 있는 종류라 열지 않고 내용만 보여 줍니다. 직접 실행하려면 폴더에서 여세요."}
             open_path(str(target))
             return {}
         return self._room_call(go)
@@ -1030,6 +1044,98 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
     def get_usage(self):
         return storage.usage_summary()
 
+    # ---- 2.9.7 ChatGPT 요금제(Sign in with ChatGPT) ----
+
+    def _chatgpt_public(self):
+        """화면용 상태(토큰 없음): 로그인 여부·이메일·첫 사용 안내를 봤는지·사용량 관리 주소·로그인 진행 중인지."""
+        import chatgpt_auth
+        try:
+            st = chatgpt_auth.status()
+        except Exception:
+            st = {"signed_in": False}
+        return {**st, "welcomed": bool(self._config.get("chatgpt_welcomed")), "usage_url": chatgpt_auth.USAGE_URL,
+                "pending": getattr(self, "_chatgpt_flow", None) is not None}
+
+    def chatgpt_login(self):
+        """'ChatGPT로 계속하기': 브라우저로 OpenAI 로그인을 연다. 끝나면 chatgpt 이벤트로 알린다."""
+        import chatgpt_auth
+        import local_ai
+        if local_ai.ANDROID:   # 루프백 로그인(127.0.0.1)을 브라우저가 돌려줄 수 없다
+            return {"ok": False, "error": "ChatGPT 요금제 로그인은 지금 데스크톱 앱(Windows·macOS·Linux)에서만 됩니다."}
+        with self._lock:
+            old = getattr(self, "_chatgpt_flow", None)
+            if old is not None:
+                old.cancel()
+            flow = chatgpt_auth.LoginFlow()
+            self._chatgpt_flow = flow
+        try:
+            url = flow.start()
+        except chatgpt_auth.ChatGPTAuthError as e:
+            self._chatgpt_flow = None
+            return {"ok": False, "error": str(e)}
+
+        def finish():
+            try:
+                info = flow.wait()
+                models = self._chatgpt_models_quietly()
+                with self._lock:   # API 방식은 사용자가 설정에서 고른 대로 둔다(로그인만으로 바꾸지 않는다)
+                    if models:
+                        self._config["chatgpt_server_models"] = models
+                        if self._config.get("chatgpt_model") not in {m for m, _ in models}:
+                            self._config["chatgpt_model"] = models[0][0]
+                    storage.save_config(self._config)
+                event = {"ok": True, "email": info.get("email", "")}
+            except chatgpt_auth.ChatGPTAuthError as e:
+                event = {"ok": False, "error": str(e)}
+            finally:
+                if getattr(self, "_chatgpt_flow", None) is flow:
+                    self._chatgpt_flow = None
+            self._push({"type": "chatgpt", **event})
+        threading.Thread(target=finish, daemon=True, name="chatgpt-login-wait").start()
+        return {"ok": True, "url": url}
+
+    def chatgpt_login_cancel(self):
+        flow = getattr(self, "_chatgpt_flow", None)
+        if flow is not None:
+            flow.cancel()
+        return {"ok": True}
+
+    def chatgpt_logout(self):
+        """요청을 멈추고, OpenAI에서 갱신 토큰을 폐기한 뒤 이 PC의 토큰을 지운다."""
+        import chatgpt_auth
+        with self._lock:
+            runs = list(self._chat_runs.values())
+        if self._mode() == api.CHATGPT_MODE:
+            for run in runs:
+                run["cancel"].set()
+        confirmed = chatgpt_auth.logout()
+        with self._lock:
+            self._config.pop("chatgpt_server_models", None)
+            storage.save_config(self._config)
+        return {"ok": True, "revoked": confirmed,
+                **({} if confirmed else {"warning": "이 PC에서는 로그아웃했지만 OpenAI에 폐기를 확인하지 못했습니다. "
+                                                    "ChatGPT 설정에서 POSCHAT 연결을 끊을 수 있습니다."})}
+
+    def chatgpt_welcomed(self):
+        """첫 사용 안내('ChatGPT 요금제를 쓰고 있습니다')를 봤다."""
+        with self._lock:
+            self._config["chatgpt_welcomed"] = True
+            storage.save_config(self._config)
+        return {"ok": True}
+
+    def chatgpt_manage_usage(self):
+        import webbrowser
+        import chatgpt_auth
+        webbrowser.open(chatgpt_auth.USAGE_URL)
+        return {"ok": True}
+
+    def _chatgpt_models_quietly(self):
+        import chatgpt_auth
+        try:
+            return chatgpt_auth.list_models()
+        except (chatgpt_auth.ChatGPTAuthError, ApiError):
+            return []
+
     @staticmethod
     def _clean_models(models):
         if not isinstance(models, list):
@@ -1047,6 +1153,16 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         여기서는 저장하지 않는다. 설정 창이 저장할 때 server_models로 함께 보낸다.
         """
         settings = settings or {}
+        if settings.get("api_mode") == api.CHATGPT_MODE:    # 2.9.7: 로그인한 계정의 목록(바로 저장한다)
+            import chatgpt_auth
+            try:
+                rows = chatgpt_auth.list_models()
+            except (chatgpt_auth.ChatGPTAuthError, ApiError) as e:
+                return {"ok": False, "error": f"모델 목록을 불러오지 못했습니다: {e}"}
+            with self._lock:
+                self._config["chatgpt_server_models"] = rows
+                storage.save_config(self._config)
+            return {"ok": True, "models": [{"id": m, "label": label} for m, label in rows]}
         if settings.get("api_mode") == api.ANTHROPIC_MODE:
             key = str(settings.get("anthropic_api_key") or "").strip() or self._anthropic_key()
             if not key:
@@ -1120,6 +1236,13 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             if catalog is not None or fresh:
                 self._config["model_synced_at"] = time.time()
             storage.save_config(self._config)
+        if self._config.get("chatgpt_server_models"):   # 2.9.7: 로그인한 ChatGPT 계정의 목록도 다시
+            rows = self._chatgpt_models_quietly()
+            with self._lock:
+                if rows and rows != [tuple(r) for r in self._config.get("chatgpt_server_models") or []]:
+                    self._config["chatgpt_server_models"] = rows
+                    changed = True
+                    storage.save_config(self._config)
         return {"ok": not errors or catalog is not None or bool(fresh), "changed": changed, "errors": errors,
                 "updated": (catalog or {}).get("updated", "")}
 
@@ -1932,6 +2055,11 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         thread_model = (storage.load_thread(thread_id) or {}).get("model")
         if not api_key and self._api_needed(self._config, thread_model):
             return {"ok": False, "need_key": True, "error": self._missing_key_error()}
+        if self._mode() == api.CHATGPT_MODE and (storage.load_thread(thread_id) or {}).get("agent_request") \
+                and not adaptive_engine.local_model_of(thread_model):
+            # 2.9.7: OpenAI 약관상 다른 사람의 요청을 내 ChatGPT 요금제로 처리할 수 없다
+            return {"ok": False, "error": "다른 회원이 보낸 요청은 ChatGPT 요금제로 처리할 수 없습니다(OpenAI 약관). "
+                                          "설정에서 API 키 방식을 고른 뒤 다시 보내세요."}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread_model):
             return {"ok": False, "error": "Local Only 정책이라 이 대화의 Cloud 모델을 부르지 않습니다. 대화 위의 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
         desktop = bool(desktop) and command is None
@@ -2027,7 +2155,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         # 2.9.4·2.9.5 공용 작업 공간: 내 메시지로 내 에이전트가 돈다. 답과 결과 파일이 모두에게 보이므로 공간 전용 폴더만,
         # 내 기억·다른 대화·커넥터·브라우저·컴퓨터 조작·에이전트 우편은 쓰지 않고, 승인은 설정과 관계없이 묻는다
         room = dict(thread["room"], me=(self._config.get("account") or {}).get("email", "")) if thread.get("room") else None
-        if room:
+        # 2.9.7 보안: 다른 회원이 보낸 에이전트 요청 대화도 공간처럼 격리한다(엄격한 승인, 기억·다른 대화·커넥터·브라우저 없음)
+        request = thread.get("agent_request") if isinstance(thread.get("agent_request"), dict) else None
+        external = bool(room or request)
+        if external:
             desktop = False
         # 1.17: 대화의 모델이 '자동'·로컬이면 Adaptive 엔진이 단계마다 고른다(라우팅 표시는 route 이벤트로 화면에)
         engine = self._make_engine(thread, api_key, lambda: not alive(),
@@ -2036,7 +2167,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         block_tools = engine is not None and adaptive_engine.local_only(self._config) and \
             adaptive_engine.settings(self._config)["local_only_tools"] == "block"
         with self._lock:
-            browser = self._browser_for_agent() if self._browser_owner is None and not room else None
+            browser = self._browser_for_agent() if self._browser_owner is None and not external else None
             if browser is not None:
                 self._browser_owner = run
             desktop_agent_ = None
@@ -2051,21 +2182,23 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             history_messages=int(self._config.get("history_messages", 20)),
             on_status=on_status,
             on_tool=on_tool,
-            # 2.9: 대화 전용 폴더(앱 데이터 폴더 안, 사용자 파일 없음)의 파일 수정은 묻지 않는다
-            confirm=lambda kind, title, detail: (kind == "edit" and storage.is_session_dir(workspace or "")) or
-            self._confirm(thread_id, kind, title, detail, alive, run["allow"], strict=bool(room)),
+            # 2.9: 대화 전용 폴더(앱 데이터 폴더 안, 사용자 파일 없음)의 파일 수정은 묻지 않는다.
+            # 2.9.7 보안: 에이전트가 고치는 파일 저장만(파일 받기·MCP 도구는 묻는다), 공간·다른 회원의 요청에서는 늘 묻는다
+            confirm=lambda kind, title, detail: (kind == "edit" and not external and storage.is_session_dir(workspace or "")
+                                                 and not str(title).startswith(("파일 받기", "MCP 도구"))) or
+            self._confirm(thread_id, kind, title, detail, alive, run["allow"], strict=external),
             cancelled=lambda: not alive(),
             thread_id=thread_id,
-            share_threads=bool(self._config.get("share_threads", True)) and not room,
+            share_threads=bool(self._config.get("share_threads", True)) and not external,
             mcp=(lambda: manager.ensure(self._config, workspace, on_status)) if agent_mode and workspace and not block_tools
-            and not room else None,
+            and not external else None,
             api_settings=self._thread_api_settings(thread),
             on_delta=on_delta,
             ai_memory_state=thread.get("ai_memory"),
             on_ai_memory_state=save_ai_memory_state,
             policy=connectors.Policy(dict(self._config)),
             browser=browser,
-            paper=None if room else self._paper_for_agent(),
+            paper=None if external else self._paper_for_agent(),
             # 1.15: Code 화면이 열려 있으면 파일 수정은 승인 창 대신 Code 화면의 변경 검토(덩어리별)로
             review=lambda *a: self._code_review_edit(thread_id, alive, workspace, *a, session_allow=run["allow"]),
             # 1.16 브라우저 에이전트: 진행 상황은 브라우저 막대와 채팅에, 일시정지는 브라우저 막대의 버튼
@@ -2076,8 +2209,9 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             # 1.18.1: 웹 검색·읽기·논문 찾기(기능 끄기 또는 Local Only의 외부 도구 막기면 없음)
             web=connectors.feature_enabled(self._config, "web") and not block_tools,
             desktop=desktop_agent_,
-            agent_mail=self._agent_mail_sender(thread_id, thread) if agent_mode and not block_tools and not room else None,
+            agent_mail=self._agent_mail_sender(thread_id, thread) if agent_mode and not block_tools and not external else None,
             shared_room=room,
+            external_request=request,
         )
         started, outcome = time.monotonic(), "done"
         try:
@@ -2107,8 +2241,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                                      args=(thread_id, f"{me}이(가) 에이전트의 이번 답을 멈췄습니다.")).start()
         except ApiError as e:
             outcome = "error"
-            if alive():
-                self._add(thread_id, "error", str(e))
+            if alive():   # 2.9.7: ChatGPT 요금제 한도면 화면이 '사용량 관리'를 보여 준다
+                self._add(thread_id, "error", str(e), **({"plan_limit": True} if isinstance(e, api.PlanLimitError) else {}))
         except Exception as e:
             outcome = "error"
             if alive():
@@ -2301,7 +2435,7 @@ def selftest():
             manager.shutdown()  # 서버가 임시 폴더를 쓰고 있으면 지울 수 없으므로 먼저 끈다
     try:
         settings = ApiSettings.from_config(config)
-        lines.append(f"api mode: {settings.mode}" + (f" ({settings.model})" if settings.mode in ("responses", api.ANTHROPIC_MODE, api.OPENAI_MODE) else ""))
+        lines.append(f"api mode: {settings.mode}" + (f" ({settings.model})" if settings.mode in ("responses", api.ANTHROPIC_MODE, api.OPENAI_MODE, api.CHATGPT_MODE) else ""))
         reply = ask(key, "'정상'이라고 한 단어로만 답하세요.", settings=settings) if key else "(API 키 없음)"
         lines.append(f"api: OK {reply[:80]!r}")
     except ApiError as e:

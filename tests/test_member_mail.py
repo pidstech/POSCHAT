@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -27,6 +28,13 @@ import e2e  # noqa: E402
 
 FAST = {"n": 2 ** 10, "r": 8, "p": 1}
 
+
+
+
+def client_auth(email, password="pass-word-123"):
+    """2.9.7: 앱은 비밀번호 대신 그로부터 만든 인증 값(auth)을 보낸다."""
+    import account
+    return account.auth_key(email, password)
 
 class E2ETests(unittest.TestCase):
     def setUp(self):
@@ -79,7 +87,7 @@ class MailServerTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def member(self, email, keys=True):
-        _, s = self.acc.signup("1.1.1.1", {"email": email, "password": "pass-word-123"})
+        _, s = self.acc.signup("1.1.1.1", {"email": email, "auth": client_auth(email)})
         if keys:
             self.acc.set_keys(s["token"], dict(self.ka))
         return s["token"]
@@ -122,7 +130,7 @@ class MailServerTests(unittest.TestCase):
                 self.acc.send(a, {"to": "b@example.com", "kind": "agent", "body": "x" * 100})
             self.assertEqual(e.exception.status, 409)
         self.clock[0] += acc.MAIL_DAYS * 86400 + 1
-        _, s = self.acc.login("1.1.1.1", {"email": "b@example.com", "password": "pass-word-123"})
+        _, s = self.acc.login("1.1.1.1", {"email": "b@example.com", "auth": client_auth("b@example.com")})
         self.assertEqual(self.acc.inbox(s["token"])[1]["items"], [])      # 30일이 지나면 지워진다
         with self.assertRaises(acc.ApiError) as e:
             self.acc.send("pct_wrong", {"to": "b@example.com", "kind": "share", "body": "x" * 100})
@@ -144,7 +152,7 @@ class MailServerTests(unittest.TestCase):
         a = self.member("a@example.com")
         b = self.member("b@example.com")
         self.acc.send(a, {"to": "b@example.com", "kind": "share", "body": "x" * 100})
-        self.acc.delete("1.1.1.1", b, {"password": "pass-word-123"})
+        self.acc.delete("1.1.1.1", b, {"auth": client_auth("b@example.com")})
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM mail")[0]["n"], 0)
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM keys")[0]["n"], 1)
 
@@ -171,7 +179,9 @@ class MailServerTests(unittest.TestCase):
             status, sent = call("send", {"to": "b@example.com", "kind": "share", "body": big}, a)
             self.assertEqual(status, 200, sent)
             self.assertEqual(call("send", raw=b"x" * 50_000)[0], 401)   # 로그인 전에는 큰 본문을 읽지 않는다
-            self.assertEqual(call("keys", body={**self.ka}, raw=None, token=b)[0], 200)
+            # 2.9.7: 이미 키가 있으면 바꿀 때 비밀번호 확인(auth)이 필요하다
+            self.assertEqual(call("keys", body={**self.ka}, raw=None, token=b)[0], 426)
+            self.assertEqual(call("keys", body={**self.ka, "auth": client_auth("b@example.com")}, raw=None, token=b)[0], 200)
             self.assertEqual(call("keys", token=b)[1]["salt"], "s" * 24)
             self.assertEqual(call("lookup", {"email": "a@example.com"}, b)[0], 200)
             items = call("inbox", token=b)[1]["items"]
@@ -292,6 +302,36 @@ class MailFlowTests(unittest.TestCase):
         self.assertEqual(work["agent_request"]["from"], "a@example.com")
         self.assertTrue(work["workspace_chosen"])
         self.assertEqual(self.bridge.mail_check()["items"], [])
+
+        # 2.9.7 보안: 다른 회원의 요청을 맡은 에이전트는 공간처럼 격리된다(기억·다른 대화·커넥터·우편 없음, 엄격한 승인)
+        import agent as agent_mod
+        import main
+        seen = {}
+
+        def fake_run(self_, history, task, forced=None, attached=()):
+            self_._prepare_context(task)
+            seen.update(agent=self_, context=list(self_.context_blocks))
+            return "계산했습니다."
+        self.bridge.save_settings({"api_key": "test-key"})
+        storage.save_memory_md("- 내 비밀 프로젝트: 레드윙")
+        storage.save_profile("# 사용자 정보\n- 비밀: 레드윙")
+        with patch.object(main.Agent, "run", fake_run), patch.object(self.bridge, "_confirm", return_value=False) as conf:
+            self.assertTrue(self.bridge.send(thread_id, "계속해 줘", True)["ok"])
+            deadline = time.time() + 10
+            while "agent" not in seen and time.time() < deadline:
+                time.sleep(0.05)
+            ag = seen["agent"]
+            self.assertTrue(ag.isolated)
+            self.assertEqual((ag.browser, ag.mcp, ag.agent_mail, ag.paper, ag.share_threads), (None, None, None, None, False))
+            self.assertNotIn("레드윙", " ".join(seen["context"]))
+            self.assertIn("a@example.com이(가) 보낸 요청", seen["context"][0])
+            with self.assertRaises(agent_mod.ToolError):
+                ag._tool_recall("비밀")
+            self.assertFalse(ag.confirm("edit", "파일 쓰기: x.py", "diff"))   # 전용 폴더여도 묻는다
+            self.assertTrue(conf.call_args.kwargs.get("strict"))
+        deadline = time.time() + 10
+        while self.bridge._chat_runs and time.time() < deadline:
+            time.sleep(0.05)
         self.assertFalse(self.bridge.agent_reply(shared["id"], "x")["ok"])     # 요청 대화가 아니면 못 보낸다
         self.assertTrue(self.bridge.agent_reply(thread_id, "n = 64 입니다")["ok"])
         self.assertTrue(storage.load_thread(thread_id)["agent_request"]["replied"])

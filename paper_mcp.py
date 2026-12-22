@@ -498,7 +498,10 @@ def _get_public(url, hops=5):
             url = web_research.check_url(url)
         except web_research.WebError as e:
             raise ToolFailure(str(e))
-        r = http("GET", url, timeout=60, stream=True, allow_redirects=False)
+        try:   # 2.9.7 보안: 연결한 상대 IP도 확인(DNS 재바인딩으로 내부망에 닿지 않게)
+            r = web_research.http("GET", url, timeout=60, guard=True, stream=True, allow_redirects=False)
+        except web_research.WebError as e:
+            raise ToolFailure(str(e))
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
             url = urljoin(url, r.headers["Location"])
             r.close()

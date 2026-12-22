@@ -114,6 +114,20 @@ def parse_rule(text):
     return kind, pattern.strip()
 
 
+# 2.9.7 보안: 셸 연결·여러 줄 — code_project.CHAIN_RE와 같다(GUI의 rule_allows처럼)
+CHAIN_SPLIT_RE = re.compile(r"[;&|`<>^\n\r()]|\$\(")
+
+
+def chained(command):
+    try:
+        import code_project
+
+        rx = code_project.CHAIN_RE
+    except Exception:
+        rx = CHAIN_SPLIT_RE
+    return bool(rx.search(str(command or "")))
+
+
 class Rules:
     def __init__(self, allow=(), deny=()):
         self.allow = [parse_rule(r) for r in allow]
@@ -127,8 +141,9 @@ class Rules:
     def subject(kind, title, detail):
         """승인 요청에서 규칙과 맞출 글(명령·경로·주소)."""
         if kind in ("run", "exec") and title == "명령 실행":
-            lines = str(detail or "").splitlines()
-            return lines[1].strip() if len(lines) > 1 else ""
+            # 2.9.7 보안: 첫 줄만이 아니라 명령 전체(둘째 줄부터 끝까지)와 맞춘다 — 'git status\npython evil.py' 우회 막기
+            _, sep, rest = str(detail or "").partition("\n")
+            return rest.strip() if sep else ""
         if kind == "site":
             return str(detail or "").splitlines()[0].strip() if detail else ""
         if ":" in str(title):
@@ -146,11 +161,15 @@ class Rules:
         if not subj:
             return "", ""
         deny_kind = kind or ("run" if title == "명령 실행" else "edit")
-        hit = self._match(self.deny, deny_kind, subj)
+        # 2.9.7: 거부 규칙은 명령 전체·줄마다·연결된 명령마다 맞춰 본다(하나라도 맞으면 거부)
+        parts = [subj] + ([x.strip() for x in CHAIN_SPLIT_RE.split(subj) if x.strip()] if deny_kind == "run" else [])
+        hit = next((h for h in (self._match(self.deny, deny_kind, x) for x in parts) if h), "")
         if hit:
             return "deny", hit
         if kind is None:
             return "", ""
+        if kind == "run" and chained(subj):
+            return "", ""   # 2.9.7 보안: 여러 줄·셸 연결(; && || | ` $( > <)이 있으면 규칙으로 허용하지 않고 묻는다
         hit = self._match(self.allow, kind, subj)
         return ("allow", hit) if hit else ("", "")
 

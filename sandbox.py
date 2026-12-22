@@ -7,6 +7,8 @@
 - Windows나 도구가 없거나(설치·사용자 네임스페이스 막힘) 시험 실행에 실패하면 샌드박스 없이(예전처럼) 실행한다.
 - 비밀이 흔히 있는 폴더(~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud, ~/.kube, ~/.docker, 앱 데이터 폴더)는 읽지도 못하게 가린다.
 - network=False면 네트워크를 끊는다(묻지 않고 실행하는 명령).
+- 2.9.7 보안: 세션 버스(/run/user/<uid>)·ssh-agent·화면 주소를 가리고, 작업 폴더의 .git은 읽기 전용, 네임스페이스는 모두 나눈다.
+  macOS에서는 open·osascript·launchctl 실행과 AppleEvents·LaunchServices 서비스를 막는다.
 
 설정: config.json "code": {"sandbox": "auto"(기본, 있으면 씀) | "off" | "strict"(늘 네트워크 끊음)}
 """
@@ -22,8 +24,18 @@ from pathlib import Path
 MODES = ("auto", "off", "strict")
 SECRET_DIRS = (".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".docker", ".azure", ".netrc", ".pypirc",
                ".git-credentials", ".config/gh")
-CACHE_DIRS = (".cache", ".npm", ".cargo/registry", ".cargo/git", ".m2", ".gradle", ".nuget", "Library/Caches",
-              ".local/share/uv", ".local/share/virtualenvs")
+# 2.9.7 보안: 도구 폴더 전체(~/.gradle·~/.m2·~/.nuget)가 아니라 내려받은 것을 두는 하위 폴더만 쓰게 한다
+# (~/.gradle/init.d·gradle.properties, ~/.m2/settings.xml 같은 설정은 샌드박스 밖의 다음 빌드가 실행한다)
+CACHE_DIRS = (".cache", ".npm", ".cargo/registry", ".cargo/git", ".m2/repository", ".gradle/caches", ".gradle/wrapper",
+              ".nuget/packages", "Library/Caches", ".local/share/uv", ".local/share/virtualenvs")
+# 2.9.7 보안: 샌드박스 안 명령에 넘기지 않는 환경 변수(세션 버스·키 에이전트·화면 — 샌드박스 밖 프로세스를 부를 수 있는 통로)
+DROP_ENV = ("DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO", "GNOME_KEYRING_CONTROL",
+            "GNOME_KEYRING_PID", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "SWAYSOCK", "I3SOCK", "KDE_FULL_SESSION",
+            "SESSION_MANAGER", "TMUX", "TMUX_PANE", "STY", "KITTY_LISTEN_ON")
+# 2.9.7 보안: macOS에서 다른 앱·스크립트를 샌드박스 밖에서 띄우는 프로그램과 서비스
+MAC_DENY_EXEC = ("/usr/bin/open", "/usr/bin/osascript", "/usr/bin/osacompile", "/usr/bin/automator", "/usr/bin/shortcuts",
+                 "/bin/launchctl", "/usr/bin/at", "/usr/bin/crontab")
+MAC_DENY_MACH = ("com.apple.coreservices.appleevents", "com.apple.coreservices.launchservicesd")
 # 샌드박스 때문에 실패한 듯한 출력
 BLOCKED_HINTS = ("Read-only file system", "Operation not permitted", "Permission denied", "deny(1) file-write",
                  "Could not resolve host", "Temporary failure in name resolution", "Network is unreachable",
@@ -80,24 +92,45 @@ def _hidden(workspace):
 def _writable(workspace):
     home = _home()
     out = [Path(workspace).resolve(), Path(tempfile.gettempdir()).resolve()]
-    out += [(home / d) for d in CACHE_DIRS if (home / d).exists()]
+    for d in CACHE_DIRS:
+        p = home / d
+        if not p.exists() and "/" in d and (home / d.split("/")[0]).is_dir():
+            try:   # 2.9.7: 도구 폴더(~/.gradle 등)는 있는데 캐시 하위 폴더가 아직 없으면 만들어 둔다(첫 빌드가 받을 곳)
+                p.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+        if p.exists():
+            out.append(p)
     return out
 
 
+def _runtime_dir():
+    """2.9.7: 세션 버스(systemd --user·D-Bus)·키링·Wayland 소켓이 있는 /run/user/<uid>."""
+    cands = [os.environ.get("XDG_RUNTIME_DIR") or ""]
+    if hasattr(os, "getuid"):
+        cands.append(f"/run/user/{os.getuid()}")
+    return [Path(c) for c in dict.fromkeys(cands) if c and os.path.isdir(c)]
+
+
 def _bwrap_args(workspace, network):
-    args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-            "--die-with-parent", "--new-session"]
+    # 2.9.7 보안: 네임스페이스를 모두 나누고(IPC·PID 등), 네트워크는 허용할 때만 함께 쓴다
+    args = ["bwrap", "--unshare-all"] + (["--share-net"] if network else []) + \
+        ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent", "--new-session"]
+    for p in _runtime_dir():   # 2.9.7 보안: 세션 버스(systemd-run --user로 샌드박스 밖 실행)를 가린다
+        args += ["--tmpfs", str(p)]
+    ws = Path(workspace).resolve()
     for p in _writable(workspace):
         if str(p) == "/tmp":
             continue
         args += ["--bind", str(p), str(p)]
+    git = ws / ".git"
+    if git.exists():   # 2.9.7 보안: 훅·설정(core.fsmonitor 등)을 고쳐 앱의 git이 실행하지 않게 읽기 전용
+        args += ["--ro-bind", str(git.resolve()), str(git.resolve())]
     for p in _hidden(workspace):
         if p.is_dir():
             args += ["--tmpfs", str(p)]
         else:
             args += ["--ro-bind", "/dev/null", str(p)]
-    if not network:
-        args.append("--unshare-net")
     return args
 
 
@@ -110,6 +143,12 @@ def _seatbelt_profile(workspace, network):
     hidden = [p for p in _hidden(workspace)]
     if hidden:
         lines.append("(deny file-read* " + " ".join(f"(subpath {q(os.path.realpath(p))})" for p in hidden) + ")")
+    git = Path(workspace).resolve() / ".git"
+    if git.exists():   # 2.9.7 보안: .git은 읽기 전용(훅·설정)
+        lines.append(f"(deny file-write* (subpath {q(os.path.realpath(git))}))")
+    # 2.9.7 보안: 다른 앱·AppleScript·launchd 작업으로 샌드박스 밖에서 실행하지 못하게
+    lines.append("(deny process-exec " + " ".join(f"(literal {q(p)})" for p in MAC_DENY_EXEC) + ")")
+    lines.append("(deny mach-lookup " + " ".join(f"(global-name {q(n)})" for n in MAC_DENY_MACH) + ")")
     if not network:
         lines.append('(deny network* (remote ip))')
     return "\n".join(lines)
@@ -121,6 +160,11 @@ def kind():
     if sys.platform == "darwin" and os.path.exists("/usr/bin/sandbox-exec"):
         return "seatbelt"
     return ""
+
+
+def clean_env(env):
+    """2.9.7 보안: 샌드박스 안 명령의 환경 변수에서 세션 버스·키 에이전트·화면 주소를 뺀다."""
+    return {k: v for k, v in (env or {}).items() if k not in DROP_ENV}
 
 
 def wrap(command, workspace, network=True, shell="/bin/sh"):

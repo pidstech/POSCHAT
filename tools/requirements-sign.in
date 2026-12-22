@@ -1,0 +1,3 @@
+# 릴리스 서명 작업(publish)용. uv pip compile --universal --python-version 3.12 --generate-hashes tools/requirements-sign.in -o tools/requirements-sign.lock
+requests
+cryptography

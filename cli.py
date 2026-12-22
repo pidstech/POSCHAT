@@ -304,6 +304,7 @@ class Session(ConfigMixin, AdaptiveApi):
         self._approved = ""       # 방금 승인한 내용(diff) — 적용 단계에서 같은 diff를 다시 보이지 않는다
         # 2.8
         self.rules = rules or cli_support.Rules()
+        self._agent_rules = False   # 2.9.7: Code 에이전트 실행 중(명령 규칙은 에이전트의 allowed로 본다)
         self.store = store or cli_support.SessionStore()
         self.sid = cli_support.SessionStore.new_id()
         self.created = time.time()
@@ -353,6 +354,8 @@ class Session(ConfigMixin, AdaptiveApi):
         """보낼 수 없으면 그 까닭(키 없음·Local Only), 아니면 빈 글."""
         model = self.thread.get("model")
         if not self._api_key() and self._api_needed(self._config, model):
+            if self._mode() == "chatgpt":   # 2.9.7: 키가 아니라 앱에서 ChatGPT 로그인
+                return "ChatGPT에 로그인하지 않았습니다. POSCHAT 앱 설정 → API 방식 '일반 AI 모델 (GPT) — 내 ChatGPT 요금제'에서 'ChatGPT로 계속하기'를 누르세요."
             env = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}.get(self._mode(), "POSTECH_GENAI_API_KEY")
             return (self._missing_key_error().replace("설정에서", "POSCHAT 앱 설정에서")
                     + f" (또는 환경 변수 {env})")
@@ -386,6 +389,8 @@ class Session(ConfigMixin, AdaptiveApi):
             return False
         if self._auto(kind):
             return True
+        if verdict == "allow" and title == "명령 실행" and self._agent_rules:
+            verdict = ""   # 2.9.7 보안: Code 에이전트의 명령은 에이전트가 규칙을 본다(allowed — 이번에 파일을 바꿨으면 다시 묻는다)
         if verdict == "allow":
             self.printer.note(f"규칙으로 허용했습니다({rule}): {title}")
             self._approved = str(detail or "")
@@ -400,6 +405,14 @@ class Session(ConfigMixin, AdaptiveApi):
         ok = req.answer in ("allow", "always") and not self._cancel.is_set()
         self._approved = str(detail or "") if ok else ""
         return ok
+
+    def _rule_allows_command(self, command):
+        """2.9.7: Code 에이전트가 부른다. 허용 규칙이 명령 전체와 맞고 셸 연결·여러 줄이 없을 때만 True."""
+        verdict, rule = self.rules.decide("run", "명령 실행", f"{self.workspace}>\n{command}")
+        if verdict == "allow":
+            self.printer.note(f"규칙으로 허용했습니다({rule}): 명령 실행")
+            return True
+        return False
 
     def _auto(self, kind):
         permission = {"auto_edit": "auto_edit"}.get(self.mode, "ask")
@@ -562,10 +575,14 @@ class Session(ConfigMixin, AdaptiveApi):
             on_delta=None, browser=None, paper=None, review=None,
             runner=self.runner(), on_plan=None, mode=self.mode,
             project_note="터미널(POSCHAT CLI)에서 일합니다. 사용자는 답을 터미널에서 읽습니다.",
-            sandbox=self.sandbox, make_engine=self._sub_engine,
+            sandbox=self.sandbox, make_engine=self._sub_engine, allowed=self._rule_allows_command,
             **self._agent_kwargs("code_agent"))
         agent.hooks = self.hooks if self.hooks else None
-        return agent.run(history, task, forced, attached)
+        self._agent_rules = True
+        try:
+            return agent.run(history, task, forced, attached)
+        finally:
+            self._agent_rules = False
 
     def _sub_engine(self):
         """2.9: 하위 에이전트마다 새 엔진(호출 상태를 나눠 쓰지 않게)."""

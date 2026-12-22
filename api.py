@@ -95,7 +95,13 @@ DEFAULT_MODE = "chat_completions"  # 1.9부터. a1/gpt는 2026년 10월 현재 �
 ANTHROPIC_MODE = "anthropic"
 # 1.18 개인 GPT API(OpenAI). 키는 config의 openai_api_key(없으면 환경 변수 OPENAI_API_KEY).
 OPENAI_MODE = "openai"
-MODES = ("a1", "responses", "chat_completions", ANTHROPIC_MODE, OPENAI_MODE)
+# 2.9.7 ChatGPT 요금제(Sign in with ChatGPT): API 키 없이 사용자의 ChatGPT 요금제로 같은 Responses API를 부른다(chatgpt_auth.py).
+CHATGPT_MODE = "chatgpt"
+MODES = ("a1", "responses", "chat_completions", ANTHROPIC_MODE, OPENAI_MODE, CHATGPT_MODE)
+# 계정마다 쓸 수 있는 모델이 달라 로그인 뒤 /v1/models로 받아 바꾼다. 받기 전의 기본값
+CHATGPT_MODELS = [("gpt-6.1-sol", "GPT-6.1 Sol")]
+DEFAULT_CHATGPT_MODEL = CHATGPT_MODELS[0][0]
+CHATGPT_KEY = "chatgpt-plan"   # 로그인했을 때 '키'가 있는 것처럼 넘기는 표시(실제 토큰은 chatgpt_auth가 갖는다)
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 # 기본 목록. '모델 목록 불러오기'로 이 키로 쓸 수 있는 모델을 OpenAI에서 받아 바꾼다.
 OPENAI_MODELS = [
@@ -172,6 +178,7 @@ class ApiSettings:
             or DEFAULT_CHAT_COMPLETIONS_URL,
             model=(config.get("anthropic_model") or DEFAULT_ANTHROPIC_MODEL) if mode == ANTHROPIC_MODE
             else (config.get("openai_model") or DEFAULT_OPENAI_MODEL) if mode == OPENAI_MODE
+            else (config.get("chatgpt_model") or DEFAULT_CHATGPT_MODEL) if mode == CHATGPT_MODE
             else normalize_model(config.get("model") or DEFAULT_MODEL),
             stream=bool(config.get("stream", True)),
             **dict(zip(("effort", "fast"), _beta_reasoning(config))),
@@ -180,12 +187,12 @@ class ApiSettings:
 
 def model_config_key(mode):
     """mode의 기본 모델을 저장하는 설정 이름. POSTECH 방식과 개인 Claude·GPT API는 모델 목록이 달라 따로 둔다."""
-    return {ANTHROPIC_MODE: "anthropic_model", OPENAI_MODE: "openai_model"}.get(mode, "model")
+    return {ANTHROPIC_MODE: "anthropic_model", OPENAI_MODE: "openai_model", CHATGPT_MODE: "chatgpt_model"}.get(mode, "model")
 
 
 def default_model(mode):
     """mode의 기본 모델 ID."""
-    return {ANTHROPIC_MODE: DEFAULT_ANTHROPIC_MODEL, OPENAI_MODE: DEFAULT_OPENAI_MODEL,
+    return {ANTHROPIC_MODE: DEFAULT_ANTHROPIC_MODEL, OPENAI_MODE: DEFAULT_OPENAI_MODEL, CHATGPT_MODE: DEFAULT_CHATGPT_MODEL,
             "responses": RESPONSES_MODELS[0][0]}.get(mode, DEFAULT_MODEL)
 
 
@@ -207,6 +214,8 @@ def builtin_models(mode):
     """mode의 기본 목록 [(모델 ID, 이름)]. 받아 둔 카탈로그가 그 mode를 다루면 그 목록을 쓴다."""
     if mode == "responses":
         return RESPONSES_MODELS
+    if mode == CHATGPT_MODE:
+        return CHATGPT_MODELS
     key = mode if mode in (ANTHROPIC_MODE, OPENAI_MODE) else "chat_completions"
     rows = (_catalog or {}).get("modes", {}).get(key)
     if rows:
@@ -490,6 +499,8 @@ def _ask_any(api_key, message, timeout, settings, on_delta, cancelled, images, s
                                      images, cache_prefix)
     elif settings.mode == OPENAI_MODE:
         text, usage = _ask_openai(api_key, message, timeout, settings, on_delta if stream else None, cancelled, images)
+    elif settings.mode == CHATGPT_MODE:
+        text, usage = _ask_chatgpt(message, timeout, settings, on_delta if stream else None, cancelled, images)
     elif settings.mode == "chat_completions":
         text, usage = _ask_chat_completions(api_key, message, timeout, settings,
                                             on_delta if stream else None, cancelled, images)
@@ -963,6 +974,147 @@ def list_openai_models(api_key, timeout=20):
     if not ids:
         raise ApiError("OpenAI API가 이 키로 쓸 수 있는 대화 모델을 알려 주지 않았습니다.")
     return ids
+
+
+# ---- ChatGPT 요금제(2.9.7, Sign in with ChatGPT) ----
+
+class PlanLimitError(ApiError):
+    """ChatGPT 요금제 사용 한도에 도달(429). 화면은 '사용량 관리'(chatgpt.com/settings/usage)를 보여 준다."""
+    usage_url = "https://chatgpt.com/settings/usage"
+
+
+_PLAN_ERRORS = {
+    "subscription_sharing_user_not_eligible": "이 ChatGPT 계정·요금제로는 다른 앱에서 요금제를 쓸 수 없습니다.",
+    "subscription_sharing_usage_unavailable": "ChatGPT 요금제 사용량을 지금 확인할 수 없습니다. 잠시 뒤 다시 시도하세요.",
+    "subscription_sharing_user_unavailable": "ChatGPT 계정을 지금 확인할 수 없습니다. 잠시 뒤 다시 시도하세요.",
+    "subscription_sharing_route_not_supported": "이 요청은 ChatGPT 요금제로 보낼 수 없습니다.",
+    "subscription_sharing_invalid_user": "ChatGPT 로그인이 올바르지 않습니다. 로그아웃한 뒤 다시 로그인하세요.",
+    "chatpass_v2_scope_not_authorized": "ChatGPT 요금제 사용 권한이 없습니다. 다시 로그인해 허용하세요.",
+    "chatpass_v2_invalid_authorization_context": "ChatGPT 로그인이 올바르지 않습니다. 로그아웃한 뒤 다시 로그인하세요.",
+}
+PLAN_LIMIT = "subscription_sharing_usage_limit_exceeded"
+PLAN_UNSUPPORTED = "subscription_sharing_unsupported_capability"
+
+
+def _plan_code(obj):
+    if not isinstance(obj, dict):
+        return "", ""
+    err = obj.get("error") if isinstance(obj.get("error"), dict) else obj
+    return str(err.get("code") or ""), str(err.get("param") or "")
+
+
+def plan_error(status, detail="", code=None):
+    """ChatGPT 요금제 오류를 사용자가 알아들을 말로(코드에 맞게, 없으면 상태 코드로)."""
+    param = ""
+    if code is None:
+        try:
+            body = json.loads(detail)
+        except (ValueError, TypeError):
+            body = {}
+        code, param = _plan_code(body)
+        if not code and isinstance(body, dict) and isinstance(body.get("detail"), str):
+            detail = body["detail"]
+    if code == PLAN_LIMIT:
+        return PlanLimitError("ChatGPT 요금제 사용 한도에 도달했습니다. 'ChatGPT 사용량 관리'에서 확인하거나, 한도가 풀린 뒤 "
+                              "다시 하세요(다른 API 방식으로 바꿔 계속할 수도 있습니다).")
+    if code == PLAN_UNSUPPORTED:
+        return ApiError(f"ChatGPT 요금제로는 이 기능을 쓸 수 없습니다({param or '알 수 없는 항목'}).")
+    if code in _PLAN_ERRORS:
+        return ApiError(_PLAN_ERRORS[code])
+    if status == 401:
+        return ApiError("ChatGPT 로그인을 받아들이지 않았습니다(401). 로그아웃한 뒤 다시 로그인하세요.")
+    if status == 403:
+        return ApiError("이 계정·지역에서는 ChatGPT 요금제를 쓸 수 없습니다(403).")
+    if status == 404:
+        return ApiError("이 계정의 요금제로 쓸 수 없는 모델입니다(404). 설정에서 '모델 목록 불러오기'를 누르세요.")
+    if status == 429:
+        return PlanLimitError("ChatGPT 요금제 사용 한도에 도달했습니다(429).")
+    if status == 503:
+        return ApiError("ChatGPT 요금제를 지금 쓸 수 없습니다(503). 잠시 뒤 다시 시도하세요.")
+    if not status:
+        return ApiError(f"ChatGPT가 답하지 못했습니다: {str(detail)[:200]}")
+    return ApiError(f"ChatGPT 요금제 오류 {status}: {str(detail)[:200]}")
+
+
+def _chatgpt_payload(model, message, images, effort=""):
+    """요금제 경로의 제약: input은 배열, stream·store=false 필수, temperature·max_output_tokens 등은 보내지 않는다."""
+    content = message
+    if images:
+        content = [{"type": "input_text", "text": message}] + [
+            {"type": "input_image", "image_url": f"data:{mime};base64,{data}"} for mime, data in images]
+    payload = {"model": model, "input": [{"role": "user", "content": content}], "store": False, "stream": True}
+    if _reasoning_model(model):
+        payload["reasoning"] = {"effort": _openai_effort(effort) or REASONING_EFFORT}
+    return payload
+
+
+def _ask_chatgpt(message, timeout, settings, on_delta, cancelled, images=None):
+    import chatgpt_auth
+    try:
+        token = chatgpt_auth.access_token()
+    except chatgpt_auth.ChatGPTAuthError as e:
+        raise ApiError(str(e)) from None
+    url = f"{chatgpt_auth.API_BASE}/responses"
+    payload = _chatgpt_payload(settings.model, message, images, settings.effort)
+    for attempt in range(3):
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream"}
+        response = _send("POST", url, headers, payload, timeout, stream=True)
+        if response.status_code == 200:
+            return _read_chatgpt_stream(response, on_delta, cancelled)
+        detail = response.text[:2000]
+        response.close()
+        err = plan_error(response.status_code, detail)
+        try:
+            code, param = _plan_code(json.loads(detail))
+        except (ValueError, TypeError):
+            code, param = "", ""
+        if code == PLAN_UNSUPPORTED and param.startswith("reasoning") and "reasoning" in payload:
+            payload.pop("reasoning")          # 추론 설정을 받지 않는 모델: 빼고 한 번 더
+            continue
+        if response.status_code == 503 and attempt < 2 and code != PLAN_LIMIT:
+            time.sleep(2 * (attempt + 1))     # 잠시 쓸 수 없음: 짧게 기다렸다 다시(토큰은 그대로)
+            continue
+        raise err
+    raise ApiError("ChatGPT 요금제로 답을 받지 못했습니다.")
+
+
+def _read_chatgpt_stream(response, on_delta, cancelled):
+    """response.completed를 받아야 성공. failed·incomplete·끊김은 각각 알린다."""
+    text, usage, done = "", None, False
+    try:
+        for event, data in _events(response):
+            if cancelled and cancelled():
+                return text, usage
+            try:
+                obj = json.loads(data) if event is not RAW else None
+            except ValueError:
+                obj = None
+            if not isinstance(obj, dict):
+                continue
+            kind = obj.get("type") or event or ""
+            if kind == "response.output_text.delta":
+                text += str(obj.get("delta", ""))
+                if on_delta:
+                    on_delta(text)
+            elif kind == "response.completed":
+                final = _response_text(obj.get("response") or {})
+                text, usage, done = (final or text), _usage(obj.get("response") or obj) or _usage(obj), True
+                break
+            elif kind == "response.incomplete":
+                reason = ((obj.get("response") or {}).get("incomplete_details") or {}).get("reason") or ""
+                if text:
+                    return text + f"\n\n(답이 중간에 끊겼습니다{': ' + reason if reason else ''})", usage
+                raise ApiError(f"ChatGPT가 답을 끝내지 못했습니다{': ' + reason if reason else ''}.")
+            elif kind in ("response.failed", "error"):
+                code, _ = _plan_code((obj.get("response") or {}) if kind == "response.failed" else obj)
+                raise plan_error(0, json.dumps(obj)[:2000], code=code or "")
+    except requests.RequestException as e:
+        raise ApiError(f"네트워크 오류(스트리밍 중): {e}") from e
+    finally:
+        response.close()
+    if not done:
+        raise ApiError("ChatGPT 응답이 중간에 끊겼습니다. 다시 시도하세요.")
+    return text, usage
 
 
 # ---- 공통 ----

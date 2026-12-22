@@ -102,8 +102,14 @@ function artifactDocument(a) {
       `svg{max-width:100%;max-height:100vh}</style></head><body>${a.content}</body></html>`;
   }
   let html = a.content;
-  if (/<head[\s>]/i.test(html)) return html.replace(/<head([^>]*)>/i, `<head$1>${head}`);
-  if (/<html[\s>]/i.test(html)) return html.replace(/<html([^>]*)>/i, `<html$1><head>${head}</head>`);
+  // 2.9.7 보안: CSP·지킴 스크립트는 문서의 맨 앞(앞선 <!doctype 바로 뒤)에 둔다. 예전처럼 처음 나오는 `<head`를 찾으면
+  // 그것이 주석·글 속에 있거나 앞에 <script>가 먼저 있을 때 CSP보다 먼저 스크립트가 돌 수 있었다.
+  // <head>·<html> 앞의 meta·script는 파서가 자동으로 만든 head에 들어가고, 뒤에 나오는 원래 <html>·<head> 태그는 합쳐진다.
+  // doctype은 따옴표가 없는 단순한 꼴만 앞에 둔다(따옴표 속 '>'로 CSP를 doctype 안에 넣어 무력화하지 못하게).
+  if (/<html[\s>]|<head[\s>]|<!doctype/i.test(html)) {
+    const dt = html.match(/^[\s\uFEFF]*<!doctype[^>"']*>/i);
+    return dt ? dt[0] + head + html.slice(dt[0].length) : head + html;
+  }
   return `<!DOCTYPE html><html><head>${head}<style>body{font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif;margin:16px}</style>` +
     `</head><body>${html}</body></html>`;
 }
@@ -163,9 +169,15 @@ async function saveArtifact() {
   else if (r.error) toast(r.error);
 }
 
-/* 새 답에 아티팩트가 있으면 패널을 바로 연다(가장 마지막 것) */
+/* 새 답에 아티팩트가 있으면 패널을 바로 연다(가장 마지막 것).
+   2.9.7 보안: 공용 작업 공간에서 다른 참가자(의 에이전트)가 보낸 답은 자동으로 열지 않는다 — 답 속 카드를 눌러야 열린다. */
+function artifactFromOther(msg) {
+  return !!(msg && msg.room_from && !(S.member && S.member.email === msg.room_from));
+}
+
 function artifactAutoOpen(msg) {
   if (!msg || msg.role !== "assistant") return;
+  if (artifactFromOther(msg)) return;
   const arts = artifactsIn(msg.content);
   if (!arts.length) return;
   const last = arts[arts.length - 1];

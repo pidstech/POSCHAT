@@ -1,4 +1,4 @@
-# POSCHAT 회원 서버 (2.9.1, 2.9.3 우편함, 2.9.4 공용 작업 공간, 2.9.5 공간 파일, 2.9.6 공유 드라이브)
+# POSCHAT 회원 서버 (2.9.1, 2.9.3 우편함, 2.9.4 공용 작업 공간, 2.9.5 공간 파일, 2.9.6 공유 드라이브, 2.9.7 보안)
 
 고급 베타 기능을 여는 선택 회원. `pidstech.com` 서버에서 돕니다.
 
@@ -10,7 +10,16 @@
 | 공개 주소 | `https://pidstech.com/api/account/` — nginx `pids-tls.conf`의 `location ^~ /api/account/`(HTTPS만, IP당 분당 30회, 본문 8KB). 2.9.3: `location = /api/account/send`만 본문 5MB |
 | SELinux | `semanage port -a -t http_port_t -p tcp 8790` (nginx가 이 포트에만 붙도록. `httpd_can_network_connect`는 켜지 않음) |
 
-API: `POST signup|login {email,password}` → `{token,email,features,expires}`, `GET me`(Bearer), `POST logout`(Bearer), `POST delete {password}`(Bearer).
+API: `POST signup|login {email,auth}` → `{token,email,features,expires}`, `GET me`(Bearer), `POST logout`(Bearer), `POST delete {auth}`(Bearer).
+
+2.9.7 인증: 앱은 비밀번호를 보내지 않는다. `auth = "pa1_" + b64url(scrypt(비밀번호, salt=sha256("poschat-auth-v1:"+소문자 이메일)[:16], n=2^15, r=8, p=1, 32바이트))`
+(`account.auth_key`)를 보내고, 서버는 `"a1$"+sha256(auth)`만 저장한다(auth는 무작위에 가까운 32바이트라 느린 해시가 필요 없다).
+- 2.9.6 이하 가입자(scrypt 비밀번호 해시): 로그인에 auth만 오면 `409 {"upgrade":true}` → 앱이 비밀번호와 auth를 함께 다시 보내고,
+  서버가 비밀번호를 확인한 뒤 auth 방식으로 바꾼다(한 번만). `auth` 없이 비밀번호만 보내는 옛 앱은 `426`(업데이트 안내).
+- 확인이 필요한 곳: 로그인·탈퇴, 그리고 이미 있는 우편 키를 바꾸는 `POST keys`(토큰을 훔쳐 키를 바꿔치기하지 못하게).
+- 무차별 대입: IP+이메일 쌍마다 15분에 10회, 계정마다 50번 틀리면 잠금(원자적 카운터). scrypt는 동시에 3개까지(넘치면 10초 기다린 뒤 503).
+- 회원별 상한: 드라이브 600MB·20000항목(모든 공간 합), 공간 파일 대기 200MB, 메시지 100MB, 참가하는 공간 50개, 지운 기록은 180일 뒤 정리.
+  공간 알림(`kind: system`)은 호스트만. 디스크 여유가 모자라면 쓰기를 거절(507). 드라이브 목록은 올린 회원 이메일(`by`, 서버 확인)을 함께 준다.
 
 2.9.3 우편함(대화 공유·에이전트 우편, 모두 Bearer). 서버는 공개키·비밀번호로 잠긴 개인키·암호문만 다룬다(종단간 암호화, `e2e.py`):
 `GET|POST keys {public,wrapped,salt}`, `POST lookup {email}` → 공개키(회원당 시간당 120회), `POST send {to,kind: share|agent,body}`(시간당 60회, 암호문 4MB까지, 받는 사람 우편함 200통·64MB까지, 30일 보관),

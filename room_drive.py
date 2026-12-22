@@ -34,6 +34,12 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cach
              ".ipynb_checkpoints"}
 SKIP_NAMES = {"thumbs.db", "desktop.ini"}
 CASE_INSENSITIVE = sys.platform in ("win32", "darwin")
+# 2.9.7 보안: 보이지 않는 글자·방향 바꾸는 글자(확장자를 숨기는 'invoice\u202egpj.exe' 등)와 Windows 예약 이름은 받지 않는다
+HIDDEN_CHARS = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+WIN_RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$", re.I)
+NAME_MAX, PATH_MAX = 120, 240      # Windows 경로 길이(260)를 넘지 않게
+TRASH = ".poschat/trash"           # 다른 사람이 지운 파일은 여기로 옮겨 둔다(30일 뒤 정리)
+TRASH_DAYS = 30
 
 
 class DriveError(Exception):
@@ -48,13 +54,15 @@ def norm(rel):
 def valid(path):
     """드라이브 경로로 쓸 수 있는가(모든 OS에서 만들 수 있는 이름, .. 없음, 깊이 12까지)."""
     import attachments
-    if not isinstance(path, str) or not path or len(path) > 600 or path.startswith("/"):
+    if not isinstance(path, str) or not path or len(path) > PATH_MAX or path.startswith("/") or HIDDEN_CHARS.search(path):
         return False
     parts = path.split("/")
     if len(parts) > 12:
         return False
     for p in parts:
-        if p in ("", ".", "..") or p.startswith(".") or attachments._safe_name(p) != p:
+        if p in ("", ".", "..") or p.startswith(".") or attachments._safe_name(p) != p or len(p) > NAME_MAX:
+            return False
+        if WIN_RESERVED.match(p) or p.casefold() in SKIP_DIRS:    # 올리지 않는 폴더(.git·venv 등)에 몰래 심지 못하게
             return False
     return True
 
@@ -67,11 +75,30 @@ def _sha(path):
     return h.hexdigest()
 
 
-def _write(dest, data):
+def _inside(folder, target):
+    """target이 folder 안인가(심볼릭 링크를 따라간 실제 위치로)."""
+    root = Path(folder).resolve()
+    real = Path(target).resolve()
+    return real == root or root in real.parents
+
+
+def _write(dest, data, folder=None, foreign=False):
+    if folder is not None and not _inside(folder, dest.parent if dest.parent.exists() else folder):
+        raise OSError("공간 폴더 밖을 가리키는 경로입니다.")     # 2.9.7 보안: 링크된 폴더로 밖에 쓰지 않는다
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if folder is not None and not _inside(folder, dest.parent):
+        raise OSError("공간 폴더 밖을 가리키는 경로입니다.")
+    if dest.is_symlink():
+        dest.unlink()
     tmp = dest.with_name(dest.name + ".part")
     tmp.write_bytes(data)
     os.replace(tmp, dest)
+    if foreign and sys.platform == "win32":
+        try:   # 2.9.7 보안: 다른 사람이 올린 파일은 '인터넷에서 받은 파일'로 표시(실행하면 Windows가 경고한다)
+            with open(str(dest) + ":Zone.Identifier", "w", encoding="ascii") as f:
+                f.write("[ZoneTransfer]\r\nZoneId=3\r\n")
+        except OSError:
+            pass
 
 
 def scan(folder, limit=MAX_FILES):
@@ -85,6 +112,8 @@ def scan(folder, limit=MAX_FILES):
             if f.startswith(".") or f.endswith(".part") or f.lower() in SKIP_NAMES:
                 continue
             p = Path(root) / f
+            if p.is_symlink():        # 2.9.7 보안: 링크(예: ~/.ssh/id_rsa를 가리킴)는 올리지 않는다
+                continue
             try:
                 st = p.stat()
             except OSError:
@@ -134,17 +163,25 @@ class Drive:
 
     def _local(self, path, rec=None):
         rec = rec if rec is not None else self.files.get(path) or {}
-        return self.folder / (rec.get("local") or path)
+        local = rec.get("local") or path
+        if not valid(norm(local)):        # 2.9.7 보안: 상태 파일의 경로도 폴더 안만
+            local = path
+        return self.folder / local
 
-    def _record(self, path, entry, seq, sha, by, at, local=None):
+    def _record(self, path, entry, seq, sha, by, at, local=None, ver=None):
         p = self.folder / (local or path)
         st = p.stat()
         self.files[path] = {"entry": entry, "seq": seq, "sha": sha, "size": st.st_size, "mtime": int(st.st_mtime_ns),
-                            "by": by, "at": at, "local": local or path}
+                            "by": by, "at": at, "local": local or path, **({"ver": ver} if isinstance(ver, int) else {})}
         self.state["errors"].pop(path, None)
 
-    def _tomb(self, path, entry, seq, by="", at=0):
-        self.files[path] = {"entry": entry, "seq": seq, "deleted": True, "by": by, "at": at}
+    def _tomb(self, path, entry, seq, by="", at=0, ver=None):
+        self.files[path] = {"entry": entry, "seq": seq, "deleted": True, "by": by, "at": at,
+                            **({"ver": ver} if isinstance(ver, int) else {})}
+
+    def _next_ver(self, rec):
+        """올릴 때 붙이는 항목 버전: 내가 아는 마지막 버전 + 1(받는 쪽은 이보다 오래된 것을 거절한다)."""
+        return int((rec or {}).get("ver") or 0) + 1
 
     def _conflict_name(self, path):
         p = Path(path)
@@ -174,17 +211,43 @@ class Drive:
                 page = account.drive_list(self.rid, self.state["cursor"])
                 self.used, self.cap = int(page.get("used") or 0), int(page.get("cap") or 0)
                 for e in page.get("entries") or []:
-                    try:
-                        result = self._apply(e)
-                    except OSError:          # 다른 앱이 파일을 잡고 있다 등: 여기서 멈추고 다음에 다시
-                        self.save()
-                        return changed
+                    changed = self._apply_safely(e) or changed
                     self.state["cursor"] = max(self.state["cursor"], int(e["seq"]))
-                    changed = changed or bool(result)
                 if not page.get("more"):
                     break
+            retry = self.state.setdefault("retry", {})
+            for entry, e in list(retry.items()):      # 지난번에 쓰지 못한 항목(파일이 잠겨 있었다 등)
+                retry.pop(entry, None)
+                changed = self._apply_safely(e) or changed
+            self._clean_trash()
             self.save()
             return changed
+
+    def _apply_safely(self, e):
+        """2.9.7 보안: 항목 하나가 실패해도(쓸 수 없는 이름, 잠긴 파일) 나머지 동기화는 계속한다. 실패한 것은 다음에 다시."""
+        try:
+            return bool(self._apply(e))
+        except OSError as err:
+            if isinstance(e, dict) and isinstance(e.get("entry"), str):
+                self.state.setdefault("retry", {})[e["entry"]] = e
+                self.state["errors"][f"#{e['entry'][:12]}"] = {"reason": f"받지 못했습니다: {err}"[:200], "at": time.time()}
+            return False
+
+    def _trash(self, local):
+        """다른 사람이 지운 파일: 바로 없애지 않고 .poschat/trash로 옮겨 둔다(악의적인 지우기·실수에서 되살릴 수 있게)."""
+        dest = self.folder / TRASH / time.strftime("%Y%m%d-%H%M%S") / local.relative_to(self.folder)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(local, dest)
+
+    def _clean_trash(self):
+        import shutil
+        root = self.folder / TRASH
+        try:
+            for d in root.iterdir():
+                if d.is_dir() and time.time() - d.stat().st_mtime > TRASH_DAYS * 86400:
+                    shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
 
     def _apply(self, e):
         import account
@@ -200,7 +263,21 @@ class Drive:
         rec = self.files.get(path)
         if rec and rec.get("seq", 0) >= seq and not rec.get("restore"):
             return False         # 이미 맞춘 버전(내가 올린 것 등). 그 뒤 내 쪽에서 바꾼 것은 올리기가 맡는다
-        by, at = str(meta.get("by") or "")[:120], float(meta.get("at") or 0)
+        # 2.9.7 보안: 서버의 '지움' 표시와 암호문 안의 표시가 같아야 하고, 버전(ver)이 내가 아는 것보다 새것이어야 한다
+        #  (서버가 옛 암호문을 새 번호로 다시 내밀어 파일을 되돌리거나 지우지 못하게)
+        if bool(e.get("deleted")) != (meta.get("deleted") is True):
+            return False
+        ver, known = meta.get("ver"), (rec or {}).get("ver")
+        if isinstance(known, int) and not rec.get("restore"):
+            if isinstance(ver, int) and ver <= known:
+                return False
+            # 2.9.6 앱이 올린 항목(ver 없음)은 시각이 더 나중이어야 한다(옛 암호문 되풀이 방지). 버전은 아는 것을 이어 간다
+            if not isinstance(ver, int):
+                if float(meta.get("at") or 0) <= float(rec.get("at") or 0):
+                    return False
+                ver = known
+        # 고친 사람: 서버가 확인한 회원(2.9.7 서버가 알려 줌). 없으면 암호문 안의 이름
+        by, at = str(e.get("by") or meta.get("by") or "")[:120], float(meta.get("at") or 0)
         local = self._local(path, rec)
         exists = local.is_file()
         cur = None
@@ -212,14 +289,14 @@ class Drive:
                 cur = _sha(local)
         if e.get("deleted"):
             if exists and rec and not rec.get("deleted") and cur == rec.get("sha"):
-                local.unlink()
+                self._trash(local)
                 self._prune_dirs(local.parent)
             # 내 쪽에서 고쳤거나 처음 보는 파일이면 남겨 둔다(다음 올리기에서 이 버전 위에 다시 올라간다)
-            self._tomb(path, entry, seq, by, at)
+            self._tomb(path, entry, seq, by, at, ver)
             return True
         sha = str(meta.get("sha") or "")
         if exists and cur == sha:
-            self._record(path, entry, seq, sha, by, at, rec.get("local") if rec else None)
+            self._record(path, entry, seq, sha, by, at, rec.get("local") if rec else None, ver)
             return True
         if self._case_clash(path):
             self.state["errors"][path] = {"reason": "이 PC에서는 대소문자만 다른 이름을 함께 둘 수 없어 받지 못했습니다.", "at": time.time()}
@@ -238,8 +315,8 @@ class Drive:
         dirty = exists and (rec is None or rec.get("deleted") or cur != rec.get("sha"))
         if dirty:                # 내 쪽에서도 바꿨다: 내 것은 충돌 사본으로 남기고(다음에 올라간다), 서버 것을 제자리에
             os.replace(local, self.folder / self._conflict_name(path))
-        _write(local, data)
-        self._record(path, entry, seq, sha, by, at, (rec or {}).get("local"))
+        _write(local, data, self.folder, foreign=by != self.me)
+        self._record(path, entry, seq, sha, by, at, (rec or {}).get("local"), ver)
         return True
 
     def _prune_dirs(self, d):
@@ -293,7 +370,9 @@ class Drive:
                     rec.update(size=size, mtime=mtime)       # 내용은 같다(시각만 바뀜)
                     continue
                 entry = e2e.drive_entry(self.key, self.rid, path)
-                meta = e2e.room_seal({"path": path, "sha": sha, "size": len(data), "by": self.me, "at": now}, self.key, self.rid)
+                ver = self._next_ver(rec)
+                meta = e2e.room_seal({"path": path, "sha": sha, "size": len(data), "by": self.me, "at": now, "ver": ver},
+                                     self.key, self.rid)
                 try:
                     seq = account.drive_put(self.rid, entry, (rec or {}).get("seq", 0), meta,
                                             e2e.drive_seal_file(data, self.key, self.rid, entry))
@@ -306,7 +385,7 @@ class Drive:
                         continue
                     raise
                 self.files[path] = {"entry": entry, "seq": seq, "sha": sha, "size": size, "mtime": mtime,
-                                    "by": self.me, "at": now, "local": rel}
+                                    "by": self.me, "at": now, "local": rel, "ver": ver}
                 errors.pop(path, None)
                 changed = True
                 uploads += 1
@@ -327,7 +406,8 @@ class Drive:
                 gone = []
             for path in gone:
                 rec = self.files[path]
-                meta = e2e.room_seal({"path": path, "deleted": True, "by": self.me, "at": now}, self.key, self.rid)
+                ver = self._next_ver(rec)
+                meta = e2e.room_seal({"path": path, "deleted": True, "by": self.me, "at": now, "ver": ver}, self.key, self.rid)
                 try:
                     seq = account.drive_put(self.rid, rec["entry"], rec.get("seq", 0), meta)
                 except account.AccountError as err:
@@ -335,7 +415,7 @@ class Drive:
                         need_pull = True
                         continue
                     raise
-                self._tomb(path, rec["entry"], seq, self.me, now)
+                self._tomb(path, rec["entry"], seq, self.me, now, ver)
                 changed = True
             self.save()
             return changed, need_pull

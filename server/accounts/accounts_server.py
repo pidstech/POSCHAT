@@ -35,10 +35,16 @@ MAX_TOKENS = 10
 SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,185}\.[A-Za-z]{2,24}$")
 PW_MIN, PW_MAX = 10, 200
-LOCK_AFTER, LOCK_SECONDS = 10, 15 * 60
+# 2.9.7 보안: 같은 (이메일, IP)에서 10번, 계정 전체로는 50번 틀리면 15분 잠근다(남의 계정을 쉽게 잠그지 못하게)
+LOCK_AFTER, LOCK_SECONDS = 50, 15 * 60
+PAIR_LIMIT = (10, 15 * 60)
+# 2.9.7 보안: 앱은 비밀번호 대신 그것에서 만든 로그인 키(pa1_…)만 보낸다. 서버는 비밀번호를 보지 못한다(e2e 키를 열 수 없다).
+AUTH_RE = re.compile(r"^pa1_[A-Za-z0-9_-]{43}$")
+SCRYPT_SLOTS = threading.BoundedSemaphore(3)   # 옛 비밀번호 확인(scrypt, 약 27MB)은 동시에 3개까지(메모리 고갈 막기)
 LIMITS = {"signup": (5, 3600), "login": (20, 15 * 60), "delete": (10, 15 * 60),
           "lookup": (120, 3600), "send": (60, 3600), "room_post": (600, 3600), "room_admin": (120, 3600),
-          "room_file": (200, 3600), "room_drive": (3000, 3600), "room_drive_read": (6000, 3600)}
+          "room_file": (200, 3600), "room_drive": (3000, 3600), "room_drive_read": (6000, 3600),
+          "login_pair": PAIR_LIMIT, "prove": (10, 15 * 60)}
 FEATURES = ["reasoning", "share", "agents", "rooms"]   # 회원 베타(2.9.3 대화 공유·에이전트 우편, 2.9.4 공용 작업 공간)
 # 2.9.3 우편함(대화 공유·에이전트 우편). 서버는 암호문만 보관한다(종단간 암호화: 받는 사람 기기에서만 풀린다).
 MAX_MAIL_BODY = 4 * 1024 * 1024   # 암호문(base64) 한 통
@@ -72,6 +78,13 @@ ROOM_DRIVE_BYTES = 300 * 1024 * 1024       # 공간마다(지금 있는 파일�
 ROOM_DRIVE_TOTAL = 2 * 1024 * 1024 * 1024  # 서버 전체
 ROOM_DRIVE_ENTRIES = 20000                 # 공간마다 항목(지운 기록 포함)
 DRIVE_PAGE = 500
+# 2.9.7 보안: 한 회원이 서버 전체 상한을 혼자 채우지 못하게 회원별 상한을 둔다
+USER_DRIVE_BYTES = 600 * 1024 * 1024       # 한 회원이 올린 공유 드라이브 파일(모든 공간 합)
+USER_DRIVE_ENTRIES = 20000
+USER_FILE_BYTES = 200 * 1024 * 1024        # 한 회원이 보내 아직 받지 않은 공간 파일
+USER_MSG_BYTES = 100 * 1024 * 1024         # 한 회원이 보낸 공간 메시지(보관 중인 것)
+ROOM_MAX_JOINED = 50                       # 한 회원이 들어가 있을 수 있는 공간
+TOMBSTONE_DAYS = 180                       # 지운 기록은 이만큼 지나면 정리
 GENERIC_LOGIN = "이메일 또는 비밀번호가 올바르지 않습니다."
 
 
@@ -86,7 +99,28 @@ class ApiError(Exception):
 # ---- 비밀번호 ----
 
 def _scrypt(password, salt, n, r, p):
-    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=128 * 1024 * 1024, dklen=32)
+    if not SCRYPT_SLOTS.acquire(timeout=10):
+        raise ApiError(503, "잠시 뒤 다시 시도해 주세요.")
+    try:
+        return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=128 * 1024 * 1024, dklen=32)
+    finally:
+        SCRYPT_SLOTS.release()
+
+
+def hash_auth(auth):
+    """로그인 키(앱이 비밀번호에서 scrypt로 만든 256비트 값)의 검증 값. 키가 이미 느리게 만들어졌으므로 서버는 SHA-256만."""
+    return "a1$" + hashlib.sha256(auth.encode("ascii")).hexdigest()
+
+
+def verify_auth(auth, stored):
+    if not isinstance(auth, str) or not AUTH_RE.match(auth) or not stored.startswith("a1$"):
+        return False
+    return hmac.compare_digest(hash_auth(auth), stored)
+
+
+def _auth_field(body):
+    auth = body.get("auth")
+    return auth if isinstance(auth, str) and AUTH_RE.match(auth) else None
 
 
 def hash_password(password):
@@ -187,6 +221,9 @@ class Store:
                 seq INTEGER NOT NULL, meta TEXT NOT NULL, body TEXT, size INTEGER NOT NULL DEFAULT 0,
                 by_user INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(room, entry));
             CREATE INDEX IF NOT EXISTS room_drive_seq ON room_drive(room, seq);
+            CREATE INDEX IF NOT EXISTS room_drive_user ON room_drive(by_user);
+            CREATE INDEX IF NOT EXISTS room_msgs_sender ON room_msgs(sender_email);
+            CREATE INDEX IF NOT EXISTS room_files_sender ON room_files(sender);
             CREATE TABLE IF NOT EXISTS counters(name TEXT PRIMARY KEY, value INTEGER NOT NULL);
         """)
         try:
@@ -254,9 +291,10 @@ class Accounts:
     def signup(self, ip, body):
         self.limits.hit("signup", ip)
         email = normalize_email(body.get("email"))
-        password = body.get("password")
-        check_password_rules(password, email)
-        pw = hash_password(password)
+        auth = _auth_field(body)
+        if not auth:     # 2.9.6 이하 앱(비밀번호를 그대로 보냄)
+            raise ApiError(426, "앱을 최신 버전(2.9.7 이상)으로 업데이트한 뒤 가입해 주세요.")
+        pw = hash_auth(auth)
 
         def run(con):
             if con.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
@@ -267,37 +305,59 @@ class Accounts:
         log("signup", user_id)
         return 201, self._session(email, token, expires)
 
+    def _prove(self, user, body, fail_message=GENERIC_LOGIN):
+        """2.9.7 보안: 로그인 키(옛 계정은 비밀번호)를 확인한다. 틀리면 잠금 횟수에 세고 401.
+        옛 계정이 비밀번호와 로그인 키를 함께 보내면 로그인 키로 바꿔 둔다(그 뒤로 서버는 비밀번호를 받지 않는다)."""
+        now = int(self.now())
+        if user["locked_until"] > now:
+            raise ApiError(429, "로그인 실패가 많아 잠시 잠겼습니다. 15분 뒤에 다시 시도해 주세요.")
+        auth = _auth_field(body)
+        password = body.get("password")
+        password = password if isinstance(password, str) and len(password) <= PW_MAX else None
+        stored, upgrade = user["pw"], None
+        if stored.startswith("a1$"):
+            if not auth:
+                raise ApiError(426, "앱을 최신 버전(2.9.7 이상)으로 업데이트한 뒤 다시 시도해 주세요.")
+            ok = verify_auth(auth, stored)
+        else:
+            if password is None:
+                raise ApiError(409, "이 계정의 로그인 방식을 한 번 바꿉니다.", {"upgrade": True})
+            ok = verify_password(password, stored)
+            upgrade = hash_auth(auth) if ok and auth else None
+        if not ok:
+            def fail(con):
+                con.execute("UPDATE users SET failed=failed+1 WHERE id=?", (user["id"],))
+                if con.execute("SELECT failed FROM users WHERE id=?", (user["id"],)).fetchone()[0] >= LOCK_AFTER:
+                    con.execute("UPDATE users SET failed=0, locked_until=? WHERE id=?", (now + LOCK_SECONDS, user["id"]))
+            self.store.tx(fail)
+            log("login_fail", user["id"])
+            raise ApiError(401, fail_message)
+        return upgrade
+
     def login(self, ip, body):
         self.limits.hit("login", ip)
         try:
             email = normalize_email(body.get("email"))
         except ApiError:
             raise ApiError(401, GENERIC_LOGIN)
-        password = body.get("password")
-        if not isinstance(password, str) or len(password) > PW_MAX:
-            raise ApiError(401, GENERIC_LOGIN)
+        self.limits.hit("login_pair", f"{email}|{ip}")
         rows = self.store.q("SELECT id, pw, failed, locked_until FROM users WHERE email=?", (email,))
-        user = rows[0] if rows else None
-        ok = verify_password(password, user["pw"] if user else _dummy_hash())
-        now = int(self.now())
-        if user and user["locked_until"] > now:
-            raise ApiError(429, "로그인 실패가 많아 잠시 잠겼습니다. 15분 뒤에 다시 시도해 주세요.")
-        if not user or not ok:
-            if user:
-                def fail(con):
-                    failed = user["failed"] + 1
-                    locked = now + LOCK_SECONDS if failed >= LOCK_AFTER else 0
-                    con.execute("UPDATE users SET failed=?, locked_until=? WHERE id=?",
-                                (0 if locked else failed, locked, user["id"]))
-                self.store.tx(fail)
-                log("login_fail", user["id"])
+        if not rows:
+            password = body.get("password")
+            if isinstance(password, str) and len(password) <= PW_MAX:
+                verify_password(password, _dummy_hash())     # 옛 앱: 없는 계정도 같은 시간이 걸리게
             raise ApiError(401, GENERIC_LOGIN)
+        user = rows[0]
+        upgrade = self._prove(user, body)
 
         def run(con):
-            con.execute("UPDATE users SET failed=0, locked_until=0 WHERE id=?", (user["id"],))
+            if upgrade:
+                con.execute("UPDATE users SET failed=0, locked_until=0, pw=? WHERE id=?", (upgrade, user["id"]))
+            else:
+                con.execute("UPDATE users SET failed=0, locked_until=0 WHERE id=?", (user["id"],))
             return self._issue(con, user["id"])
         token, expires = self.store.tx(run)
-        log("login", user["id"])
+        log("login_upgrade" if upgrade else "login", user["id"])
         return 200, self._session(email, token, expires)
 
     def authed(self, token):
@@ -323,9 +383,8 @@ class Accounts:
     def delete(self, ip, token, body):
         self.limits.hit("delete", ip)
         row = self.authed(token)
-        stored = self.store.q("SELECT pw FROM users WHERE id=?", (row["id"],))[0]["pw"]
-        if not verify_password(str(body.get("password") or "")[:PW_MAX], stored):
-            raise ApiError(401, "비밀번호가 올바르지 않습니다.")
+        user = self.store.q("SELECT id, pw, failed, locked_until FROM users WHERE id=?", (row["id"],))[0]
+        self._prove(user, body, "비밀번호가 올바르지 않습니다.")   # 2.9.7 보안: 틀리면 잠금 횟수에 센다
         self.store.q("DELETE FROM users WHERE id=?", (row["id"],))
         log("delete", row["id"])
         return 200, {"ok": True}
@@ -344,6 +403,11 @@ def _mail_methods(cls):
     def set_keys(self, token, body):
         row = self.authed(token)
         public, wrapped, salt = (_key_field(body, "public"), _key_field(body, "wrapped"), _key_field(body, "salt"))
+        # 2.9.7 보안: 이미 키가 있으면 바꿀 때 로그인 키(비밀번호) 확인이 필요하다 — 토큰만 훔쳐서는 공개키를 바꿔치기하지 못한다
+        if self.store.q("SELECT 1 FROM keys WHERE user_id=?", (row["id"],)):
+            self.limits.hit("prove", f"u{row['id']}")
+            user = self.store.q("SELECT id, pw, failed, locked_until FROM users WHERE id=?", (row["id"],))[0]
+            self._prove(user, body, "비밀번호가 올바르지 않습니다.")
         self.store.q("INSERT INTO keys(user_id, public, wrapped, salt, updated) VALUES(?,?,?,?,?) "
                      "ON CONFLICT(user_id) DO UPDATE SET public=excluded.public, wrapped=excluded.wrapped, "
                      "salt=excluded.salt, updated=excluded.updated", (row["id"], public, wrapped, salt, int(self.now())))
@@ -383,6 +447,8 @@ def _mail_methods(cls):
         except ApiError:
             raise ApiError(404, "받는 사람을 찾지 못했습니다.")
         self._purge()
+        if self._disk_free() - len(data) < DISK_RESERVE:     # 2.9.7 보안
+            raise ApiError(507, "서버 저장 공간이 부족합니다. 잠시 뒤 다시 시도하세요.")
         now = int(self.now())
 
         def run(con):
@@ -484,6 +550,9 @@ def _room_methods(cls):
             target = con.execute("SELECT u.id FROM users u JOIN keys k ON k.user_id=u.id WHERE u.email=?", (email,)).fetchone()
             if not target:
                 raise ApiError(404, "초대할 회원을 찾지 못했습니다(회원이 아니거나 우편 암호 키가 없습니다).")
+            joined = con.execute("SELECT COUNT(*) FROM room_members WHERE user_id=?", (target["id"],)).fetchone()[0]
+            if joined >= ROOM_MAX_JOINED:     # 2.9.7 보안
+                raise ApiError(409, "그 회원은 더 이상 공간에 들어갈 수 없습니다.")
             n = con.execute("SELECT COUNT(*) FROM room_members WHERE room=?", (room_id,)).fetchone()[0]
             if n >= ROOM_MAX_MEMBERS:
                 raise ApiError(409, f"한 공간에는 {ROOM_MAX_MEMBERS}명까지 들어올 수 있습니다.")
@@ -531,15 +600,22 @@ def _room_methods(cls):
     def room_post(self, token, room_id, body):
         user = self.authed(token)
         self.limits.hit("room_post", f"u{user['id']}")
-        self._room(user, room_id)
+        room = self._room(user, room_id)
         kind = body.get("kind")
         if kind not in ROOM_KINDS:
             raise ApiError(400, "잘못된 메시지입니다.")
         # 2.9.5: 참가자마다 자기 에이전트를 쓴다(쓴 사람이 크레딧 부담) — 에이전트 답·알림은 누구나 자기 이름으로 보낸다
         data = _sealed_field(body, "body", ROOM_MAX_BODY)
+        if kind == "system" and room["host"] != user["id"]:     # 2.9.7 보안: 알림은 호스트 기기만
+            raise ApiError(403, "호스트만 할 수 있습니다.")
+        if self._disk_free() - len(data) < DISK_RESERVE:
+            raise ApiError(507, "서버 저장 공간이 부족합니다. 잠시 뒤 다시 시도하세요.")
         now = int(self.now())
 
         def run(con):
+            mine = con.execute("SELECT COALESCE(SUM(size),0) FROM room_msgs WHERE sender_email=?", (user["email"],)).fetchone()[0]
+            if mine + len(data) > USER_MSG_BYTES:
+                raise ApiError(413, "보낸 메시지가 너무 많습니다. 오래된 공간을 닫은 뒤 다시 시도하세요.")
             cur = con.execute("INSERT INTO room_msgs(room, sender_email, kind, body, size, created) VALUES(?,?,?,?,?,?)",
                               (room_id, user["email"], kind, data, len(data), now))
             # 방마다 최근 ROOM_MAX_MSGS개만, ROOM_DAYS일까지
@@ -571,6 +647,9 @@ def _room_methods(cls):
             room_total = con.execute("SELECT COALESCE(SUM(size),0) FROM room_files WHERE room=?", (room_id,)).fetchone()[0]
             if room_total + len(data) > ROOM_FILE_ROOM_BYTES:
                 raise ApiError(413, "이 공간에 아직 받지 않은 파일이 너무 많습니다. 참가자들이 받은 뒤 다시 보내세요.")
+            mine = con.execute("SELECT COALESCE(SUM(size),0) FROM room_files WHERE sender=?", (user["id"],)).fetchone()[0]
+            if mine + len(data) > USER_FILE_BYTES:
+                raise ApiError(413, "보낸 파일을 참가자들이 아직 받지 않았습니다. 받은 뒤 다시 보내세요.")
             total = con.execute("SELECT COALESCE(SUM(size),0) FROM room_files").fetchone()[0]
             if total + len(data) > ROOM_FILE_TOTAL_BYTES:
                 raise ApiError(507, "서버 저장 공간이 부족해 지금은 파일을 보낼 수 없습니다. 잠시 뒤 다시 시도하세요.")
@@ -602,11 +681,13 @@ def _room_methods(cls):
         user = self.authed(token)
         self.limits.hit("room_drive_read", f"u{user['id']}")
         self._room(user, room_id)
-        rows = self.store.q("SELECT entry, seq, meta, size, body IS NULL AS deleted FROM room_drive WHERE room=? AND seq > ? "
-                            "ORDER BY seq LIMIT ?", (room_id, after, DRIVE_PAGE + 1))
+        # 2.9.7 보안: 올린 회원의 이메일은 서버가 확인한 것을 함께 준다(암호문 안의 자기 신고 이름 대신 보인다)
+        rows = self.store.q("SELECT d.entry, d.seq, d.meta, d.size, d.body IS NULL AS deleted, COALESCE(u.email, '') AS by_email "
+                            "FROM room_drive d LEFT JOIN users u ON u.id=d.by_user WHERE d.room=? AND d.seq > ? "
+                            "ORDER BY d.seq LIMIT ?", (room_id, after, DRIVE_PAGE + 1))
         used = self.store.q("SELECT COALESCE(SUM(size),0) AS n FROM room_drive WHERE room=?", (room_id,))[0]["n"]
         return 200, {"entries": [{"entry": r["entry"], "seq": r["seq"], "meta": r["meta"], "size": r["size"],
-                                  "deleted": bool(r["deleted"])} for r in rows[:DRIVE_PAGE]],
+                                  "deleted": bool(r["deleted"]), "by": r["by_email"]} for r in rows[:DRIVE_PAGE]],
                      "more": len(rows) > DRIVE_PAGE, "used": used, "cap": ROOM_DRIVE_BYTES}
 
     def drive_get(self, token, room_id, entry):
@@ -632,10 +713,11 @@ def _room_methods(cls):
             data = _sealed_field(body, "body", ROOM_FILE_MAX)
             if self._disk_free() - len(data) < DISK_RESERVE:
                 raise ApiError(507, "서버 저장 공간이 부족해 지금은 파일을 올릴 수 없습니다.")
-        size = len(data) if data is not None else 0
+        size = (len(data) if data is not None else 0) + len(meta)   # 2.9.7 보안: 지운 기록의 meta도 센다
         now = int(self.now())
 
         def run(con):
+            con.execute("DELETE FROM room_drive WHERE body IS NULL AND updated < ?", (now - TOMBSTONE_DAYS * 86400,))
             row = con.execute("SELECT seq, size FROM room_drive WHERE room=? AND entry=?", (room_id, entry)).fetchone()
             current = row["seq"] if row else 0
             if base != current:
@@ -645,7 +727,12 @@ def _room_methods(cls):
                 n = con.execute("SELECT COUNT(*) FROM room_drive WHERE room=?", (room_id,)).fetchone()[0]
                 if n >= ROOM_DRIVE_ENTRIES:
                     raise ApiError(413, f"공유 드라이브의 파일이 너무 많습니다({ROOM_DRIVE_ENTRIES:,}개까지).")
+                if con.execute("SELECT COUNT(*) FROM room_drive WHERE by_user=?", (user["id"],)).fetchone()[0] >= USER_DRIVE_ENTRIES:
+                    raise ApiError(413, "내가 올린 공유 드라이브 항목이 너무 많습니다.")
             if size > old:
+                mine = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive WHERE by_user=?", (user["id"],)).fetchone()[0]
+                if mine + size > USER_DRIVE_BYTES:
+                    raise ApiError(413, f"내가 올린 공유 드라이브 파일이 너무 많습니다(모든 공간 합 {USER_DRIVE_BYTES // 1024 // 1024}MB).")
                 used = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive WHERE room=?", (room_id,)).fetchone()[0]
                 if used - old + size > ROOM_DRIVE_BYTES:
                     raise ApiError(413, f"공유 드라이브가 가득 찼습니다(공간마다 {ROOM_DRIVE_BYTES // 1024 // 1024}MB). "

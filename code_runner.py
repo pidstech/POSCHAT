@@ -345,7 +345,8 @@ class RunManager:
                 if argv:
                     rec.sandboxed = True
                     popen.pop("executable", None)
-                    proc = subprocess.Popen(argv, **{**popen, "shell": False})
+                    # 2.9.7 보안: 세션 버스·ssh-agent·화면 주소는 샌드박스 안으로 넘기지 않는다
+                    proc = subprocess.Popen(argv, **{**popen, "shell": False, "env": sbx.clean_env(popen["env"])})
                 else:
                     proc = subprocess.Popen(command, **popen)
         except OSError as e:

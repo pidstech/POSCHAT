@@ -121,23 +121,23 @@ android {
     }
 
     signingConfigs {
-        // 모든 빌드를 같은 키로 서명해야 새 APK를 지우지 않고 덮어 설치할 수 있다.
-        // 저장소에 들어 있는 공용 키이므로, 공개 배포(Play 스토어 등)에는 따로 보관한 키를 쓰세요.
-        create("shared") {
-            storeFile = file("poschat-shared.keystore")
-            storePassword = "poschat"
-            keyAlias = "poschat"
-            keyPassword = "poschat"
+        // 2.9.7 보안: 저장소에 있던 공용 키(poschat-shared.keystore)는 비밀번호까지 공개돼 폐기했다. 그 키로 서명한 APK는 배포하지 않는다.
+        // 배포용 APK는 저장소 밖에 보관한 키로만 서명한다(환경 변수). 없으면 release 빌드는 서명하지 않는다.
+        val keystore = System.getenv("POSCHAT_ANDROID_KEYSTORE")
+        if (!keystore.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("POSCHAT_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("POSCHAT_ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("POSCHAT_ANDROID_KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
-        getByName("debug") {
-            signingConfig = signingConfigs.getByName("shared")
-        }
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
