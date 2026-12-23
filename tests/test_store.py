@@ -176,7 +176,7 @@ class ReportUiTests(unittest.TestCase):
                     self.assertEqual(parse_qs(urlparse(url2).query).get("response"), None)
                     # Store판 업데이트 안내: 받기 대신 Microsoft Store 열기
                     page.evaluate("() => offerUpdate({ version: '99.0.0', current: '1.0.0', store: true, can_install: false })")
-                    page.wait_for_selector(".modal:has-text('Microsoft Store로 설치한 앱')")
+                    page.wait_for_selector(".modal:has-text('Microsoft Store 열기')")
                     self.assertEqual(page.locator(".modal-foot button:has-text('Microsoft Store 열기')").count(), 1)
                     self.assertEqual(page.locator(".modal-foot button:text-is('업데이트')").count(), 0)
                     self.assertEqual(errors, [])

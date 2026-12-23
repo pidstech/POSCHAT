@@ -1796,25 +1796,20 @@ function showSettings() {
 }
 
 /* ---------- 업데이트 ---------- */
-const UPD = { modal: null, bar: null, text: null, downloading: false };
+const UPD = { modal: null, bar: null, text: null, downloading: false, offered: "" };
 
 function offerUpdate(update, attempts = 0) {
   // 다른 창(설정 등)이 열려 있으면 닫힐 때까지 기다렸다가 연다
-  if ($("#modal-root .modal") && !$("#modal-root .modal .update-notes")) {
+  if ($("#modal-root .modal") && !$("#modal-root .modal .update-offer")) {
     if (attempts < 120) setTimeout(() => offerUpdate(update, attempts + 1), 500);
     return;
   }
-  const body = h("div", {},
-    h("p", { style: "margin:0 0 10px" }, `새 버전 ${update.version}을 쓸 수 있습니다. 지금 버전은 ${update.current || S.version}입니다.`),
-    update.notes ? h("div", { class: "update-notes" }, renderMarkdown(update.notes)) : null,
-    h("small", { style: "display:block;margin-top:10px;color:var(--text-3)" },
-      update.store ? "Microsoft Store로 설치한 앱입니다. Store의 다운로드 및 업데이트(또는 POSCHAT 페이지)에서 업데이트하세요. " +
-        "새 버전은 Store 심사(보통 1~2일)를 거친 뒤 Store에 보입니다. 대화·설정은 그대로 남습니다."
-        : update.can_install ? "업데이트 서버에서 설치 파일을 받아 크기·SHA-256·서명을 확인한 뒤 설치를 시작합니다. 대화·설정은 그대로 남습니다."
-          : "이 기기에서는 자동으로 설치할 수 없습니다. 업데이트 서버 페이지에서 받아 설치하세요."));
+  if ($("#modal-root .modal .update-offer")) return;   // 이미 떠 있다
+  UPD.offered = update.version;
+  // 2.9.8: 설명·변경 내용 없이 버전과 버튼만(사용자 요청)
   modal({
-    title: "업데이트",
-    body,
+    title: `새 버전 ${update.version}`,
+    body: h("div", { class: "update-offer" }),
     buttons: [
       { label: "이 버전 건너뛰기", action: (close) => { api().skip_update(update.version); close(); } },
       { label: "나중에", value: null },
@@ -1826,6 +1821,13 @@ function offerUpdate(update, attempts = 0) {
           : { label: "다운로드 페이지 열기", class: "primary", action: (close) => { api().open_release_page(); close(); } },
     ],
   });
+}
+
+/* 2.9.8: 켜 두는 동안에도 1시간마다 확인한다(같은 버전은 한 번만 알린다, 간격은 main.UPDATE_INTERVAL) */
+function autoCheckUpdates() {
+  api().check_for_updates(false).then((r) => {
+    if (r && r.available && r.version !== UPD.offered && !UPD.downloading) offerUpdate(r);
+  }).catch(() => {});
 }
 
 async function startUpdate(update) {
@@ -2582,8 +2584,9 @@ async function init() {
   updateSend();
   refreshMember();   // 2.9.3 회원 베타(추론 강도·대화 공유·우편함). 로그인하지 않았으면 아무것도 보이지 않는다
   if (!state.config.has_key) showSettings();
-  // 새 버전 확인(설정에서 끌 수 있고 6시간에 한 번). 실패해도 사용에 지장이 없으므로 알리지 않는다.
-  api().check_for_updates(false).then((r) => { if (r.available) offerUpdate(r); }).catch(() => {});
+  // 새 버전 확인(설정에서 끌 수 있고 1시간에 한 번, 켜 두는 동안에도). 실패해도 사용에 지장이 없으므로 알리지 않는다.
+  autoCheckUpdates();
+  setInterval(autoCheckUpdates, 60 * 60 * 1000);
   // 2.3: 모델 목록 동기화(하루 한 번, 설정에서 끌 수 있다). 바뀌었으면 모델 선택 목록을 다시 그린다. 실패는 알리지 않는다.
   api().sync_models?.(false).then(async (r) => { if (r.changed) applyState(await api().get_state()); }).catch(() => {});
 }

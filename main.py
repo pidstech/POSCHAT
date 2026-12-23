@@ -49,7 +49,7 @@ import version
 from version import APP_VERSION
 
 APP_TITLE = "POSCHAT"
-UPDATE_INTERVAL = 6 * 3600  # 시작할 때 새 버전을 확인하는 최소 간격(초)
+UPDATE_INTERVAL = 3600  # 새 버전을 확인하는 최소 간격(초). 2.9.8: 6시간 → 1시간, 켜 두는 동안에도 확인(사용자 요청)
 MODEL_SYNC_INTERVAL = 24 * 3600  # 2.3: 시작할 때 모델 목록(카탈로그·받아 둔 서버 목록)을 맞추는 최소 간격(초)
 WINDOW_MODES = ("normal", "maximized", "fullscreen")  # 1.19 설정: 앱을 열 때의 창 크기
 # 2.0: 처음에는 최대화로 연다. 1.19.1의 기본값(전체 화면)은 창의 제목 표시줄(최소화·최대화·닫기 버튼)까지 숨겨
@@ -1499,7 +1499,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
     # ---- 업데이트 ----
 
     def check_for_updates(self, manual=False):
-        """업데이트 서버의 최신 버전. 시작할 때(manual=False)는 설정을 따르고 6시간에 한 번만, 건너뛴 버전은 알리지 않는다."""
+        """업데이트 서버의 최신 버전. 자동 확인(manual=False)은 설정을 따르고 1시간에 한 번만, 건너뛴 버전은 알리지 않는다."""
         if not manual and not getattr(self, "_updating", False):
             self._cleanup_updates()   # 2.3.1: 지난 업데이트의 설치 파일이 쌓이지 않게(시작할 때 한 번)
         if not manual and (not self._config.get("update_check", True)

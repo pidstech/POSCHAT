@@ -168,11 +168,15 @@ class RoomHub:
         self._snap = {}         # 방 id -> 에이전트가 일하기 전 드라이브 버전들(답에 적을 바뀐 파일을 고르려고)
         self._drive_head = {}   # 방 id -> 서버 드라이브의 마지막 버전(동기화 목록이 알려 준다)
         self.drives = {}        # 방 id -> room_drive.Drive
+        # 2.9.8: 상태 파일 위치는 만들 때 정한다. 앱 폴더를 바꾼 뒤(시험마다 새 폴더) 늦게 끝난 이전 작업(답 보내기 등)이
+        #  새 폴더의 상태 파일에 이전 상태를 같은 계정 이름으로 덮어쓰던 일을 막는다(test_files_and_images_in_and_out이 가끔 실패한 원인)
+        self._state_file = storage.APP_DIR / STATE_NAME
+        self.closed = False
 
     # ---- 상태 ----
 
     def _state_path(self):
-        return storage.APP_DIR / STATE_NAME
+        return self._state_file
 
     def _read_whole(self):
         try:
@@ -209,7 +213,7 @@ class RoomHub:
             if data is not None and data is not self._data:
                 return
             data = self._data
-            if data is None or not self._owner:
+            if data is None or not self._owner or self.closed:
                 return
             whole = self._read_whole()
             whole.setdefault("device", self._device())
