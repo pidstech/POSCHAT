@@ -132,6 +132,7 @@ class LabUiTests(unittest.TestCase):
                 page.wait_for_selector("#toast:has-text('실행 설정을 저장했습니다')")
                 # 실행(승인) → 완료
                 self.run_once(page, 0.1)
+                page.click(".lab-repro summary")   # 2.9.10: 재현성 기록은 접혀 있다(연 상태는 기억한다)
                 body = page.inner_text(".lab-run")
                 self.assertIn("종료 코드 0", body)
                 self.assertIn("Git 기록 없음", body)

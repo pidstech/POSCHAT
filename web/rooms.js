@@ -102,7 +102,7 @@ async function showRooms(focusId) {
         h("button", { class: "btn primary", type: "button", onclick: () => open(room) }, "열기"));
       if (isHost) {
         const invite = h("input", { type: "text", placeholder: "초대할 회원 이메일 (쉼표로 여러 명)", class: "room-invite" });
-        actions.append(invite,
+        actions.append(invite, h("small", { class: "muted room-history-note" }, "새 참가자도 지난 대화와 공유 드라이브 파일을 볼 수 있습니다."),
           h("button", { class: "btn", type: "button", onclick: () => invite.value.trim()
             && act(() => api().room_invite(room.id, invite.value), "초대했습니다") }, "초대"),
           h("button", { class: "btn danger", type: "button", onclick: () => confirm(`'${room.title}' 공간을 닫을까요? 모든 참가자에게서 사라지고 서버의 메시지도 지워집니다.`)
@@ -147,7 +147,8 @@ async function showRooms(focusId) {
         h("div", { class: "field" }, h("label", {}, "이름"), title),
         h("div", { class: "field" }, h("label", {}, "초대할 사람"), emails),
         h("small", {}, "호스트는 초대·내보내기·닫기를 맡습니다. 에이전트는 각자의 PC에서 이 공간 폴더에서만 일하고, 기억·USER.md·다른 대화·커넥터·컴퓨터 조작·브라우저는 쓰지 않습니다. ",
-          "명령 실행 같은 작업은 설정과 관계없이 매번 메시지를 보낸 사람이 승인합니다."),
+          "명령 실행 같은 작업은 설정과 관계없이 매번 메시지를 보낸 사람이 승인합니다. ",
+          "나중에 초대한 사람도 지난 대화(최근 30일·2000개까지)와 공유 드라이브 파일을 볼 수 있습니다."),
         h("div", { class: "row", style: "margin-top:8px" },
           h("button", { class: "btn primary", type: "button", onclick: (e) => create(e.target) }, "만들기")))),
     buttons: [{ label: "닫기", value: null }],

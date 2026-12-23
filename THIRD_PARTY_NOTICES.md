@@ -100,6 +100,12 @@ free software (AGPL-3.0-only) with its complete source and build scripts
 (`build_installer.py`) published, you can rebuild the app against a modified
 or newer paramiko, as the LGPL allows.
 
+Not bundled, downloaded on demand (2.9.10): when Lab must run a Python script
+and the PC has no Python, the app downloads a pinned python-build-standalone
+CPython 3.12.16 build (release 20261215, https://github.com/astral-sh/python-build-standalone;
+the build scripts are MIT, CPython is PSF-2.0, and each archive carries the licenses of
+the libraries it includes) into the app data folder after checking its SHA-256.
+
 The Android app bundles the Chaquopy runtime (MIT) with CPython 3.11
 (PSF-2.0), the Android builds of the Python packages above from the Chaquopy
 package repository (including numpy, BSD-3-Clause, and cryptography 42.0.8),

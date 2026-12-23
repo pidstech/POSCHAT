@@ -31,6 +31,7 @@ MAX_PENDING = 100            # 방마다 답을 기다리는 메시지(넘치면
 STATE_NAME = "rooms.json"
 # 2.9.5 파일·이미지, 2.9.6 공유 드라이브(room_drive): 공간 폴더는 모두가 함께 쓰는 드라이브의 작업 사본
 FILE_BYTES = room_drive.FILE_BYTES   # 파일 하나
+HISTORY_NOTE = "새 참가자도 지난 대화(최근 30일·2000개까지)와 공유 드라이브 파일을 볼 수 있습니다."
 MAX_FILES = 10                   # 메시지 하나에 붙이는 파일
 MAX_REFS = 20                    # 에이전트 답에 적는 바뀐 파일
 INBOX = "받은 파일"               # 참가자가 채팅으로 보낸 파일을 두는 하위 폴더
@@ -922,7 +923,7 @@ class RoomHub:
         with self._lock:
             data.pop("fresh", None)      # 지금부터 온 메시지는 이 기기가 답한다
         self._save()
-        errors = self.invite(rid, emails) if str(emails or "").strip() else []
+        errors = self.invite(rid, emails, announce=False) if str(emails or "").strip() else []   # 막 만든 공간은 지난 기록이 없다
         notice = (f"{self._me()}님이 공용 작업 공간 '{title}'을 열었습니다. 각자 보낸 메시지는 각자의 에이전트(자기 API 키)가 답하고, "
                   "답과 결과 파일은 모두에게 보입니다.")
         notice_id = self._post_notice(rid, notice)
@@ -935,7 +936,7 @@ class RoomHub:
                 storage.save_thread(thread)
         return rid, thread_id, errors
 
-    def invite(self, rid, emails):
+    def invite(self, rid, emails, announce=True):
         self._check_owner()
         import account
         import e2e
@@ -952,6 +953,7 @@ class RoomHub:
                 wanted.append(e)
         if len(wanted) > 20:
             errors.append(f"한 번에 20명까지 초대합니다({len(wanted) - 20}명은 빠졌습니다).")
+        invited = []
         for email in wanted[:20]:
             if email.lower() == me:
                 continue
@@ -959,8 +961,11 @@ class RoomHub:
                 normalized, public = account.lookup_public(email)
                 account.room_call(rid, "invite", {"email": normalized,
                                                   "wrapped": e2e.seal({"room": rid, "key": self.keys[rid]}, public)})
+                invited.append(normalized)
             except (account.AccountError, e2e.E2EError) as e:
                 errors.append(f"{email}: {e}")
+        if invited and announce:     # 2.9.10: 나중에 들어온 사람도 지난 기록을 본다는 것을 모두에게 알린다
+            self._post_notice(rid, f"{', '.join(invited)}님을 초대했습니다. {HISTORY_NOTE}")
         self.refresh_rooms()
         return errors
 

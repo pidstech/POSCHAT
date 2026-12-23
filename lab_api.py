@@ -357,6 +357,35 @@ class LabApi:
         except Exception:
             return ""
 
+    def _lab_python_ready(self, spec):
+        """2.9.10: Python 스크립트·노트북인데 이 PC에 Python이 없으면 POSCHAT 전용 Python을 받아 둔다."""
+        python = self._lab_python()
+        if python or spec.get("kind") not in ("python", "notebook") or self._code_android():
+            return python
+        import py_runtime
+
+        try:
+            py_runtime.ensure()
+        except py_runtime.PyRuntimeError as e:
+            raise lab_store.LabError(str(e)) from e
+        self._lab_env_cache = None
+        python = self._lab_python()
+        if not python:
+            raise lab_store.LabError("Python을 받았지만 찾지 못했습니다. 앱을 다시 시작해 보세요.")
+        return python
+
+    def _lab_deps(self, spec, ws, python):
+        """2.9.10: 스크립트·노트북이 가져오는 패키지 중 이 Python에 없는 것(실행 전에 설치). (설치할 것, 건너뛴 글)."""
+        if spec.get("kind") not in ("python", "notebook") or not python or not spec.get("script"):
+            return [], []
+        import py_packages
+
+        path = os.path.join(ws, cw.clean_rel(str(spec["script"])))
+        if not os.path.isfile(path):
+            return [], []
+        install, skipped = py_packages.plan_for_script(python, path, ws)
+        return install, [f"{m}: {why}" for m, why in skipped]
+
     def _lab_emit(self, run):
         self._push({"type": "lab", "kind": "run", "run": run})
 
@@ -399,7 +428,8 @@ class LabApi:
                 version = (text or "").strip()
                 notebook = _run_quiet([python, "-c", "import nbconvert, nbformat"], 20) is not None
             out = {"python": python, "python_version": version, "notebook": notebook, "git": code_git.available(),
-                   "nvidia_smi": bool(shutil.which("nvidia-smi")), "can_run": bool(python) and not self._code_android()}
+                   "nvidia_smi": bool(shutil.which("nvidia-smi")), "can_run": bool(python) and not self._code_android(),
+                   "python_auto": not python and not self._code_android() and __import__("py_runtime").supported()}
             self._lab_env_cache = out
             return out
         return self._lab_call(go)
@@ -471,6 +501,8 @@ class LabApi:
             env["POSCHAT_PARAM_" + re.sub(r"[^A-Za-z0-9]", "_", k).upper()] = _param_text(v)
         if run_id:
             env["POSCHAT_RUN_ID"] = run_id
+        if "MPLBACKEND" not in os.environ:   # 2.9.10: plt.show()가 창을 띄우려다 멈추거나 실패하지 않게(그림은 savefig로)
+            env["MPLBACKEND"] = "Agg"
         return env
 
     def lab_run_check(self, experiment_id, spec):
@@ -478,6 +510,7 @@ class LabApi:
         def go():
             ws = self._lab_ws()
             exp, s = self._lab_spec(experiment_id, spec)
+            python_ = self._lab_python_ready(s)     # 2.9.10: 없으면 받아 둔다
             if s.get("kind") == "notebook" and not (self.lab_env().get("notebook")):
                 import py_packages   # 2.9: Jupyter 실행 도구를 알아서 설치한다
 
@@ -493,6 +526,7 @@ class LabApi:
             command, template = build_command({**s, "_out_dir": "<Lab 기록 폴더>"} if s.get("kind") == "notebook" else s,
                                               self._lab_python())
             info = code_runner.analyze(command)
+            deps = self._lab_deps(s, ws, python_)
             token = secrets.token_hex(16)
             if self._code_tokens is None:
                 self._code_tokens = {}
@@ -503,7 +537,8 @@ class LabApi:
             self._code_tokens[token] = (hashlib.sha256(("lab\n" + command).encode("utf-8")).hexdigest(), now)
             return {"token": token, "command": command, "template": template, "cwd": ws, "params": s["params"],
                     "inputs": code_runner.input_files(ws, command), "timeout": s.get("timeout") or code_runner.DEFAULT_TIMEOUT,
-                    "outputs": s.get("outputs") or [], "experiment": exp["name"], **info}
+                    "outputs": s.get("outputs") or [], "experiment": exp["name"],
+                    "install": deps[0], "install_skipped": deps[1], "python": python_, **info}
         return self._lab_call(go)
 
     def lab_run_start(self, experiment_id, spec, token, name="", notes=""):
@@ -529,6 +564,15 @@ class LabApi:
             lab_store.update_run(rid, code=code, command=masker._mask(command), command_template=masker._mask(template),
                                  started=started, env=capture_env("", extra, packages=False), status="running")
 
+            install, skipped = self._lab_deps(s, ws, self._lab_python())
+            if install:     # 2.9.10: 필요한 패키지를 먼저 설치하고 실행한다(설치는 오래 걸릴 수 있어 따로)
+                run = lab_store.update_run(rid, notes="\n".join(x for x in [run.get("notes", ""),
+                                           f"필요한 패키지를 설치하는 중: {', '.join(install)}"] if x))
+                self._lab_emit(run)
+                threading.Thread(target=self._lab_install_then_launch, daemon=True, name=f"lab-pip-{rid}",
+                                 args=(rid, ws, exp, s, command, extra, started, out_dir, install, skipped,
+                                       notes)).start()
+                return {"run": run}
             try:
                 rec = self._lab_launch(rid, ws, exp, s, command, extra, started, out_dir)
             except code_runner.RunnerError as e:
@@ -542,6 +586,29 @@ class LabApi:
                              name=f"lab-env-{rid}").start()
             return {"run": run}
         return self._lab_call(go)
+
+    def _lab_install_then_launch(self, rid, ws, exp, s, command, extra, started, out_dir, install, skipped, notes):
+        import py_packages
+
+        base = [x for x in [str(notes or "")[:5000]] if x]
+        python = self._lab_python()
+        try:
+            target = py_packages.install(python, install, log=py_packages._log)
+        except py_packages.InstallError as e:
+            self._lab_emit(lab_store.update_run(rid, status="failed", ended=time.time(),
+                                                notes="\n".join(base + skipped + [str(e)])))
+            return
+        lines = base + [f"실행 전에 패키지를 설치했습니다: {', '.join(install)}"] + skipped
+        if target != python:     # 전용 Python 환경으로 바뀌었다: 명령을 그 Python으로
+            command, _ = build_command({**s, "_out_dir": str(out_dir)} if s.get("kind") == "notebook" else s, target)
+        try:
+            rec = self._lab_launch(rid, ws, exp, s, command, extra, started, out_dir)
+        except code_runner.RunnerError as e:
+            self._lab_emit(lab_store.update_run(rid, status="failed", ended=time.time(),
+                                                notes="\n".join(lines + [f"시작하지 못했습니다: {e}"])))
+            return
+        self._lab_emit(lab_store.update_run(rid, code_run_id=rec.id, notes="\n".join(lines)))
+        self._lab_capture_env(rid, target, extra)
 
     def _lab_launch(self, rid, ws, exp, s, command, extra, started, out_dir, round_=0):
         def on_exit(rec):

@@ -322,3 +322,93 @@ def python_of(command, default=""):
     if os.sep in first or "/" in first:
         return first if os.path.isfile(first) else None
     return shutil.which(first)
+
+
+# ---- 2.9.10: 실행 전에 필요한 패키지를 미리 설치한다 ----
+
+def _imports_of_source(text):
+    import ast
+
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    out = []
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            names = [node.module]
+        for n in names:
+            top = "google.protobuf" if n.startswith("google.protobuf") else n.split(".")[0]
+            if top and top not in out:
+                out.append(top)
+    return out
+
+
+def script_imports(path):
+    """스크립트(.py)나 노트북(.ipynb)이 가져오는 최상위 모듈 이름(코드는 실행하지 않고 읽기만)."""
+    path = Path(path)
+    try:
+        if path.stat().st_size > 5_000_000:
+            return []
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    if path.suffix.lower() != ".ipynb":
+        return _imports_of_source(text)
+    try:
+        nb = json.loads(text)
+    except ValueError:
+        return []
+    out = []
+    for cell in nb.get("cells") or []:
+        if cell.get("cell_type") != "code":
+            continue
+        src = cell.get("source") or ""
+        src = "".join(src) if isinstance(src, list) else str(src)
+        # 매직(%·!) 줄은 파이썬 문법이 아니다
+        src = "\n".join("" if ln.lstrip().startswith(("%", "!")) else ln for ln in src.splitlines())
+        for m in _imports_of_source(src):
+            if m not in out:
+                out.append(m)
+    return out
+
+
+def not_importable(python, modules):
+    """그 Python에서 찾지 못하는 모듈들(import하지 않고 find_spec만)."""
+    modules = [m for m in modules if re.match(r"^[A-Za-z_][A-Za-z0-9_.]*$", m)][:200]
+    if not modules or not python:
+        return []
+    code = ("import importlib.util, json, sys\n"
+            "out = []\n"
+            "for m in sys.argv[1:]:\n"
+            "    try:\n"
+            "        ok = importlib.util.find_spec(m) is not None\n"
+            "    except Exception:\n"
+            "        ok = False\n"
+            "    if not ok: out.append(m)\n"
+            "print(json.dumps(out))")
+    code_, out = _call([python, "-I", "-c", code, *modules], 60)
+    if code_ != 0:
+        return []
+    try:
+        return [m for m in json.loads(out.strip().splitlines()[-1]) if m in modules]
+    except (ValueError, IndexError):
+        return []
+
+
+def plan_for_script(python, path, cwd=None):
+    """실행 전에 설치할 패키지: (설치할 것, 건너뛴 [(모듈, 까닭)])."""
+    script_dir = str(Path(path).parent)
+    mods = []
+    for m in script_imports(path):
+        if m.split(".")[0] in STDLIB or _is_local(m, cwd) or _is_local(m, script_dir):
+            continue
+        mods.append(m)
+    missing = not_importable(python, mods)
+    if not missing:
+        return [], []
+    text = "\n".join(f"ModuleNotFoundError: No module named '{m}'" for m in missing)
+    return plan(text, cwd)

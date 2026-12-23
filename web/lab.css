@@ -77,3 +77,18 @@
   .lab-kv dt { margin-top: 4px; }
   .lab-choice { grid-template-columns: 1fr 1fr; }
 }
+
+/* 2.9.10: 실패 안내·순서 안내·재현성 기록 접기 */
+.lab-fail { border: 1px solid #e5484d; background: color-mix(in srgb, #e5484d 8%, transparent); border-radius: 10px; padding: 10px 14px;
+  display: flex; flex-direction: column; gap: 6px; }
+.lab-fail strong { color: #c4282d; }
+.lab-fail p { margin: 0; }
+.lab-repro > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.lab-repro[open] { gap: 10px; }
+.lab-steps ol { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 10px; }
+.lab-step { display: flex; gap: 10px; align-items: flex-start; }
+.lab-step p { margin: 2px 0 6px; }
+.lab-step-n { flex: 0 0 26px; height: 26px; border-radius: 50%; border: 1px solid var(--border); display: grid; place-items: center;
+  font-weight: 600; font-size: 13px; }
+.lab-step.done .lab-step-n { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.lab-install { font-weight: 600; }
