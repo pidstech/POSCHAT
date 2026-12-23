@@ -8,8 +8,12 @@
 """
 import base64
 import hashlib
+import importlib
 import io
 import re
+import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import storage
@@ -39,11 +43,25 @@ class OcrError(Exception):
 
 
 def available():
+    """판독할 수 있는지. 2.9.12: 소스 실행이면 빠진 PDFium을 깔아 본다(예전에는 False라 첨부 스캔 PDF 판독을 조용히 건너뛰었다)."""
     try:
         import pypdfium2  # noqa: F401
     except ImportError:
-        return False
+        return _install_pdfium()
     return True
+
+
+def selfcheck():
+    """설치본 진단(--selftest): 빈 쪽 하나를 만들어 그림으로 바꿔 본다. 안 되면 예외."""
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument.new()
+    try:
+        doc.new_page(200, 100)
+        image = doc[0].render(scale=1).to_pil()
+        return f"OK {image.size[0]}x{image.size[1]}"
+    finally:
+        doc.close()
 
 
 def is_image(path):
@@ -88,11 +106,42 @@ def parse_pages(spec, total):
     return pages
 
 
+PDFIUM_PIN = "pypdfium2==5.13.0"   # requirements.txt와 같게(tests/test_v2912_pdf_render.py가 확인)
+_install_lock = threading.Lock()
+
+
+def _install_pdfium():
+    """2.9.12: 소스로 실행하는 POSCHAT(git pull 뒤 requirements를 다시 깔지 않은 경우)이면 이 파이썬에 PDFium 휠을 깐다.
+    2.9.11에서 새로 필요해진 부품이라 '그림으로 바꾸는 부품이 없다'로 판독이 멈췄다(사용자 제보). 설치본(frozen)은 깔지 않는다."""
+    if getattr(sys, "frozen", False):
+        return False
+    with _install_lock:
+        try:
+            import pypdfium2  # noqa: F401
+            return True
+        except ImportError:
+            pass
+        try:
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--only-binary", ":all:", PDFIUM_PIN],
+                               capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        importlib.invalidate_caches()
+        return r.returncode == 0
+
+
 def _open(path):
     try:
         import pypdfium2 as pdfium
     except ImportError:
-        raise OcrError("이 기기의 POSCHAT에는 PDF를 그림으로 바꾸는 부품이 없어 스캔 PDF를 판독할 수 없습니다.")
+        if not _install_pdfium():
+            raise OcrError("이 기기의 POSCHAT에는 PDF를 그림으로 바꾸는 부품(PDFium)이 없어 스캔 PDF를 판독할 수 없습니다. "
+                           + ("POSCHAT 최신판을 다시 설치해 주세요." if getattr(sys, "frozen", False)
+                              else f"POSCHAT 폴더에서 'pip install {PDFIUM_PIN}'(또는 'pip install -r requirements.txt')을 실행해 주세요."))
+        try:
+            import pypdfium2 as pdfium
+        except ImportError:
+            raise OcrError("PDF를 그림으로 바꾸는 부품(PDFium)을 설치했지만 불러오지 못했습니다. POSCHAT을 다시 시작해 주세요.")
     try:
         return pdfium.PdfDocument(str(path))
     except pdfium.PdfiumError as e:

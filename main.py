@@ -2551,9 +2551,13 @@ def selftest():
              f"skills: {len(discover_skills(config.get('workspace', '')))}"]
     try:
         import docx, olefile, openpyxl, pptx, pypdf  # noqa: F401,E401  문서 라이브러리가 함께 묶였는지
+        # 2.9.12: 스캔 PDF 판독(pdf_ocr)의 PDFium까지 — 2.9.11 설치본에 libpdfium이 빠져 '그림으로 바꾸는 부품이 없다'가 났다.
+        # 빌드 작업이 'documents: OK'를 확인하므로 여기서 실제로 한 쪽을 그림으로 바꿔 본다.
+        import pdf_ocr
+        lines.append(f"pdf-render: {pdf_ocr.selfcheck()}")
         lines.append("documents: OK")
-    except ImportError as e:
-        lines.append(f"documents: FAIL {e}")
+    except Exception as e:   # noqa: BLE001
+        lines.append(f"documents: FAIL {type(e).__name__}: {e}")
     lines.append(f"attachments: {attachments.selfcheck()}")
     # 1.15 POSCHAT Code: 편집기 묶음과 코드 모듈이 함께 묶였는지
     import code_diff
