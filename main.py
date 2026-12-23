@@ -322,6 +322,13 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             self._config.pop("plms_enabled", None)
             self._config["migrated_2_1"] = True
             changed = True
+        if not self._config.get("migrated_2_9_12"):
+            # 2.9.12: 사용자 결정 — POSTECH 목록에서 GPT-4·5를 모두 뺀다. 'Responses(a1)' 방식은 GPT-5.x·4.1만 받으므로
+            # 그 방식을 쓰던 설정을 한 번 OpenAI 호환(같은 POSTECH 키, Sonnet·Opus·GPT-6·Gemini 3.8)으로 옮긴다.
+            if self._config.get("api_mode") == "responses":
+                self._config["api_mode"] = api.DEFAULT_MODE
+            self._config["migrated_2_9_12"] = True
+            changed = True
         if changed:
             storage.save_config(self._config)
 
@@ -1053,8 +1060,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         compatible_url = api.endpoint_url(settings.get("chat_completions_url",
                                                        self._config.get("chat_completions_url", "")),
                                           api.CHAT_COMPLETIONS_PATH)
-        if mode == "responses" and not self._valid_https_url(url):
-            return {"ok": False, "error": "Responses API를 선택했다면 올바른 HTTPS 주소를 입력해야 합니다."}
+        if mode == "responses":   # 2.9.12: GPT-5.x·4.1만 받는 방식이라 뺐다(사용자 결정)
+            return {"ok": False, "error": "POSTECH GenAI 'Responses(GPT-5 계열)' 방식은 2.9.12에서 뺐습니다. 'OpenAI 호환 API'를 고르세요."}
         if mode == "chat_completions" and compatible_url and not self._valid_https_url(compatible_url):
             return {"ok": False, "error": "OpenAI 호환 API를 선택했다면 올바른 HTTPS Chat Completions 주소를 입력해야 합니다."}
         with self._lock:

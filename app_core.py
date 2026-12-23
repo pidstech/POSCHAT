@@ -78,6 +78,7 @@ class ConfigMixin:
         if mode == api.CHATGPT_MODE:   # 로그인한 계정의 /v1/models(slug, 이름)
             rows = [(m[0], m[1]) for m in self._config.get("chatgpt_server_models") or []
                     if isinstance(m, (list, tuple)) and len(m) == 2 and isinstance(m[0], str) and m[0]]
+            rows = [r for r in rows if api.gpt6_family(r[0])]   # 2.9.12 사용자 결정: GPT-4·5는 목록에서 뺀다
             return rows or api.builtin_models(mode)
         server = [m for m in self._config.get("server_models") or [] if isinstance(m, str) and m]
         return [(m, api.model_label(m)) for m in server] if server else api.builtin_models(mode)

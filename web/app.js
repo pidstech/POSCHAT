@@ -1541,7 +1541,7 @@ function showSettings() {
     h("option", { value: "anthropic" }, "일반 AI 모델 (Claude) — 내 Claude API 키로 연결"),
     h("option", { value: "openai" }, "일반 AI 모델 (GPT) — 내 OpenAI API 키로 연결"),
     h("option", { value: "chatgpt" }, "일반 AI 모델 (GPT) — 내 ChatGPT 요금제로 로그인 (API 키 없이)"),
-    h("option", { value: "responses" }, "POSTECH GenAI — OpenAI Responses API, GPT-5 계열"),
+    // 2.9.12: 'Responses(GPT-5 계열)' 방식은 뺐다(사용자 결정: POSTECH 목록에서 GPT-4·5 제외, 예전 설정은 OpenAI 호환으로 옮김)
     h("option", { value: "a1" }, "POSTECH GenAI — a1/gpt 단일 호출 (예전 기본값, 모델은 서버가 정함)"),
   );
   mode.value = c.api_mode || "chat_completions";

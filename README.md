@@ -261,7 +261,7 @@ poschat -p --output-format json "버그 찾아 줘" | jq .result   # 2.8: 스크
 | 방식 | 주소 | 모델 | 특징 |
 |---|---|---|---|
 | OpenAI 호환 (기본, 권장) | 비워 두면 POSTECH 주소. 기본 주소(`.../v1`)만 넣어도 됨 | GPT·Claude·Gemini | Chat Completions, 표준 SSE 스트리밍. 인증은 `x-api-key`(다른 OpenAI 호환 서버를 위해 Bearer도 함께 보냄) |
-| Responses | 콘솔에서 확인한 `.../a<번호>/openai/responses` | GPT-5 계열 | OpenAI Responses API, 표준 SSE 스트리밍 |
+| Responses (2.9.12에서 뺌) | 콘솔에서 확인한 `.../a<번호>/openai/responses` | GPT-5 계열 | OpenAI Responses API. 2.9.12부터 고를 수 없고, 쓰던 설정은 OpenAI 호환으로 옮김 |
 | a1/gpt (예전 기본값) | `agent/api/a1/gpt` | 서버가 정함 | 2026년 10월 현재 서버가 답변 대신 오류 코드 10000만 돌려줍니다. 1.9는 a1을 쓰던 설정을 한 번 OpenAI 호환으로 옮깁니다. |
 | 일반 AI 모델 (Claude) (1.11) | `api.anthropic.com` (Claude Messages API) | Claude Opus 5.5(권장)·Sonnet 5.5·Haiku 5.5·Fable 5.1, 또는 키로 쓸 수 있는 모델 전체 | 본인 Claude API 키. 공식 Anthropic SDK(데스크톱)·같은 HTTP 요청(안드로이드), SSE 스트리밍, 이미지 첨부 |
 | 일반 AI 모델 (GPT) (1.18) | `api.openai.com/v1/responses` (OpenAI Responses API) | GPT-5.1(권장)·GPT-5.2·GPT-5 mini·GPT-4.1 mini, 또는 키로 쓸 수 있는 대화 모델 전체 | 본인 OpenAI API 키(Bearer). HTTP 요청(데스크톱·안드로이드 같음), SSE 스트리밍, 이미지 첨부, GPT-5 계열은 추론 낮음 |
@@ -269,7 +269,7 @@ poschat -p --output-format json "버그 찾아 줘" | jq .result   # 2.8: 스크
 
 모델 선택 방식에서 고를 수 있는 GPT 모델은 POSTECH 게이트웨이가 허용하는 목록입니다. 가격은 OpenAI 공개 가격(입력/출력 100만 토큰당, USD)이며, 학교 계정의 실제 과금·한도는 POSTECH GenAI 콘솔에서 확인하세요.
 
-2.9.11부터 이 방식의 목록은 아래 다섯 모델만 둡니다(GPT-5.x·GPT-4.1은 'a1 Responses' 방식에만 남음).
+2.9.11부터 이 방식의 목록은 아래 다섯 모델만 둡니다. 2.9.12부터 GPT-5.x·GPT-4.1만 받던 'Responses' 방식도 빼서(예전 설정은 OpenAI 호환으로 옮김) POSTECH 목록에 GPT-4·5가 없고, ChatGPT 요금제 목록도 GPT-6 계열만 보입니다(본인 OpenAI 키 방식은 그대로).
 
 | 모델 | 용도 | 가격(입력/출력) |
 |---|---|---|
