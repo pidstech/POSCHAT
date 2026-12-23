@@ -50,13 +50,15 @@ window.roomBanner = () => {
   }
   const others = (room.members || []).filter((m) => m !== room.host);
   const host = room.role === "host" ? "내가 호스트" : `호스트 ${room.host}`;
+  // 2.9.8: 버튼은 왼쪽에 '관리' 옆으로 모은다(공유 드라이브가 오른쪽 끝으로 밀려나지 않게)
   return h("div", { class: "mail-banner room-banner" },
-    h("span", {}, `👥 공용 작업 공간 · ${host} · 참가자 ${others.length}명`),
-    window.driveToggle ? h("button", { class: "btn", type: "button", title: "모두가 함께 쓰는 파일(오른쪽 패널)",
-      onclick: () => driveToggle(!DRIVE.open) }, "📁 공유 드라이브") : null,
-    h("button", { class: "btn", type: "button", onclick: () => showRooms(room.id) }, "관리"),
+    h("span", { class: "room-banner-title" }, `👥 공용 작업 공간 · ${host} · 참가자 ${others.length}명`),
+    h("div", { class: "room-banner-actions" },
+      h("button", { class: "btn", type: "button", id: "room-manage", onclick: () => showRooms(room.id) }, "관리"),
+      window.driveToggle ? h("button", { class: "btn", type: "button", id: "room-drive", title: "모두가 함께 쓰는 파일(오른쪽 패널)",
+        onclick: () => driveToggle(!DRIVE.open) }, "📁 공유 드라이브") : null),
     h("small", { class: "mail-note" },
-      "내 메시지는 내 에이전트가 내 API 키(내 크레딧)로 답하고, 다른 사람의 메시지는 그 사람의 에이전트가 답합니다. "
+      "내 메시지는 내 에이전트가 내가 고른 대화 모델(내 API 키 또는 내 ChatGPT 요금제)로 답하고, 다른 사람의 메시지는 그 사람의 에이전트가 답합니다. "
       + "파일은 오른쪽 공유 드라이브에 모이고, 누가 바꾸든 모두에게 같게 보입니다(파일당 10MB). 에이전트는 이 드라이브에서만 일하고 "
       + "내 기억·다른 대화·커넥터는 쓰지 않으며, 명령 실행은 매번 내가 승인합니다."));
 };

@@ -145,7 +145,7 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(bridge.check_for_updates(False)["skipped"])  # 꺼 두면 시작할 때 묻지 않는다
         self.assertTrue(bridge.check_for_updates(True)["available"])  # '업데이트 확인' 버튼은 언제나 묻는다
         bridge._config["update_check"] = True
-        self.assertTrue(bridge.check_for_updates(False)["skipped"])  # 방금 확인했다: 6시간 안에는 다시 묻지 않는다
+        self.assertTrue(bridge.check_for_updates(False)["skipped"])  # 방금 확인했다: 1시간 안에는 다시 묻지 않는다
         bridge._config["update_checked_at"] = 0
         bridge._config["update_skip"] = "1.10.0"
         self.assertFalse(bridge.check_for_updates(False)["available"])  # 건너뛴 버전은 알리지 않는다

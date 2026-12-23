@@ -71,14 +71,6 @@
       <button class="icon-btn" id="btn-expand" title="사이드바 열기" data-icon="sidebar" hidden></button>
       <button class="icon-btn" id="btn-new-top" title="새 채팅" data-icon="edit" hidden></button>
       <div id="chat-title"></div>
-      <label class="thread-model-picker" id="thread-model-picker" hidden>
-        <span>대화 모델</span>
-        <select id="thread-model" title="현재 대화에만 저장되는 모델" aria-label="현재 대화에만 저장되는 모델"></select>
-      </label>
-      <label class="thread-model-picker effort-picker" id="thread-effort-picker" hidden>
-        <span>추론</span>
-        <select id="thread-effort" aria-label="추론 강도 (회원 베타)"></select>
-      </label>
       <label class="mode-toggle" id="agent-label" title="에이전트 모드: 작업 폴더의 파일을 읽고, 고치고, 명령을 실행하며 작업합니다">
         <input type="checkbox" id="agent-toggle">
         <span class="track"><span class="thumb"></span></span>
@@ -113,12 +105,20 @@
               <button id="ws-chip" class="chip"></button>
             </div>
             <div class="composer-right">
+              <!-- 2.9.8: 대화 모델·추론 강도는 입력란에서 고른다(이 대화에만 저장) -->
+              <label class="thread-model-picker" id="thread-model-picker" hidden>
+                <select id="thread-model" title="대화 모델 (이 대화에만 저장)" aria-label="대화 모델"></select>
+              </label>
+              <label class="thread-model-picker effort-picker" id="thread-effort-picker" hidden>
+                <select id="thread-effort" title="추론 강도" aria-label="추론 강도 (회원 베타)"></select>
+              </label>
               <button id="btn-speak" class="icon-btn voice-btn" title="답변 읽어 주기 (켜면 새 답변을 소리로 읽습니다)" aria-pressed="false" hidden></button>
               <button id="btn-mic" class="icon-btn voice-btn" title="음성으로 입력 (말을 마치면 저절로 끝납니다)" aria-pressed="false" data-icon="mic" hidden></button>
               <button id="btn-send" class="send" title="보내기" disabled></button>
             </div>
           </div>
         </div>
+        <div id="chatgpt-badge-slot" class="plan-line"></div>
         <div class="hint">Enter 보내기 · Shift+Enter 줄바꿈 · <b>/</b> 명령어·스킬 · 파일은 끌어다 놓거나 붙여 넣기 · AI는 실수할 수 있습니다</div>
       </div>
     </footer>

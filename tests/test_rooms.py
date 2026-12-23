@@ -336,6 +336,8 @@ class RoomFlowTests(unittest.TestCase):
         end = time.time() + 5
         while self.bridge._chat_runs and time.time() < end:
             time.sleep(0.05)
+        if self.bridge._rooms_hub is not None:   # 늦게 끝나는 답 보내기 등이 다음 시험의 상태를 건드리지 않게
+            self.bridge._rooms_hub.closed = True
         self.base.stop()
         self.server.shutdown()
         self.server.server_close()

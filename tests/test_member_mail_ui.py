@@ -122,7 +122,7 @@ class MemberMailUiTests(unittest.TestCase):
                 page.wait_for_selector("#thread-effort-picker:not([hidden])")
                 for sel in ("#thread-effort-picker", "#btn-share", "#btn-mailbox"):
                     self.assertTrue(self.visible(page, sel), sel)
-                order = page.evaluate("() => [...document.querySelectorAll('#topbar > *')].filter((e) => e.checkVisibility()).map((e) => e.id)")
+                order = page.evaluate("() => [...document.querySelectorAll('.composer-right > *')].filter((e) => e.checkVisibility()).map((e) => e.id)")
                 self.assertEqual(order.index("thread-effort-picker"), order.index("thread-model-picker") + 1, order)
                 opts = page.evaluate("() => [...document.querySelectorAll('#thread-effort option')].map((o) => o.textContent)")
                 self.assertEqual(opts, ["자동", "낮게", "보통", "깊게", "최대"])

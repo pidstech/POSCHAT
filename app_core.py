@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """앱(main.Bridge)과 CLI(cli.py)가 함께 쓰는, 화면(webview) 없는 핵심 도우미(2.4).
 
-- ConfigMixin: 설정(self._config)에서 API 방식·키·모델 목록·대화별 모델 설정을 꺼낸다. 예전에는 main.Bridge에 있었다.
+- ConfigMixin: 설정(self._config)에서 AI 모델 이용 방식·키·모델 목록·대화별 모델 설정을 꺼낸다. 예전에는 main.Bridge에 있었다.
 - auto_allowed: 승인 종류(edit·run·write…)를 설정·세션 허용으로 묻지 않고 통과시킬지 정한다(채팅 에이전트의 승인 규칙).
 - tools_blocked·web_enabled: Local Only 정책의 외부 도구 막기와 인터넷 도구 켜짐 여부.
 
@@ -54,14 +54,18 @@ class ConfigMixin:
 
     def _missing_key_error(self):
         if self._mode() == api.ANTHROPIC_MODE:
-            return "Claude API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (Claude)'에서 키를 입력하세요."
+            return "Claude API 키가 없습니다. 설정 → AI 모델 이용 방식 '일반 AI 모델 (Claude)'에서 키를 입력하세요."
         if self._mode() == api.OPENAI_MODE:
-            return "OpenAI API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (GPT)'에서 키를 입력하세요."
+            return "OpenAI API 키가 없습니다. 설정 → AI 모델 이용 방식 '일반 AI 모델 (GPT)'에서 키를 입력하세요."
         if self._mode() == api.CHATGPT_MODE:
-            return "ChatGPT에 로그인하지 않았습니다. 설정 → API 방식 '일반 AI 모델 (GPT) — 내 ChatGPT 요금제'에서 'ChatGPT로 계속하기'를 누르세요."
+            return "ChatGPT에 로그인하지 않았습니다. 설정 → AI 모델 이용 방식 '일반 AI 모델 (GPT) — 내 ChatGPT 요금제'에서 'ChatGPT로 계속하기'를 누르세요."
         return "API 키가 없습니다. 설정에서 입력하세요."
 
     def _models(self, mode):
+        """mode에서 고를 수 있는 (모델 ID, 이름). 2.9.8: 이름에는 설명('권장' 등)을 붙이지 않는다."""
+        return [(m, api.model_name(label)) for m, label in self._models_raw(mode)]
+
+    def _models_raw(self, mode):
         """mode에서 고를 수 있는 (모델 ID, 이름). OpenAI 호환 API는 서버에서 받아 둔 목록을 먼저 쓴다."""
         if mode == "responses":
             return RESPONSES_MODELS
@@ -87,9 +91,31 @@ class ConfigMixin:
         configured = api.normalize_model(self._config.get(api.model_config_key(mode)) or api.default_model(mode))
         return configured if configured in {model_id for model_id, _ in allowed} else allowed[0][0]
 
+    def _chatgpt_overlay(self):
+        """2.9.8: ChatGPT에 로그인했으면 어느 이용 방식에서든 대화 모델 목록에 함께 보이는 요금제 모델('chatgpt:<slug>', 이름)."""
+        if self._mode() == api.CHATGPT_MODE or not self._chatgpt_key():
+            return []
+        return [(api.CHATGPT_PREFIX + m, label) for m, label in self._models(api.CHATGPT_MODE)]
+
+    def _model_ok(self, model):
+        """대화에 고를 수 있는 모델인지(지금 이용 방식의 모델 또는 ChatGPT 요금제 모델)."""
+        if api.chatgpt_slug(model):
+            return model in {m for m, _ in self._chatgpt_overlay()}
+        return model in self._model_ids(self._mode())
+
+    def _key_for(self, model):
+        """이 대화 모델로 보낼 때의 '키'. ChatGPT 요금제 모델은 로그인 표시(토큰은 chatgpt_auth가 갖는다)."""
+        if api.chatgpt_slug(model):
+            return self._chatgpt_key()
+        return self._api_key()
+
     def _thread_api_settings(self, thread):
         settings = ApiSettings.from_config(self._config)
         model = thread.get("model")
+        slug = api.chatgpt_slug(model)
+        if slug:                        # 2.9.8: 이 대화만 ChatGPT 요금제로
+            settings.mode, settings.model = api.CHATGPT_MODE, slug
+            return settings
         allowed = self._models(settings.mode)
         if model in {model_id for model_id, _ in allowed}:
             settings.model = model

@@ -71,12 +71,12 @@ URL = "https://genai.postech.ac.kr/agent/api/a1/gpt"
 # 게이트웨이 Responses API에서 쓸 수 있는 GPT 모델(posicube-services/llm-agent-api README 기준)
 # 2.6: 기본(첫 줄)을 Claude Sonnet 5.5로(사용자 결정 2026-12-20)
 MODELS = [
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5 — 권장: 성능과 비용의 균형"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
     ("gpt-5.1-gs-2025-11-13", "GPT-5.1"),
-    ("gpt-5.2-gs-2025-12-11", "GPT-5.2 — 가장 좋은 성능, 비용 높음"),
+    ("gpt-5.2-gs-2025-12-11", "GPT-5.2"),
     ("gpt-5-gs-2025-08-07", "GPT-5"),
-    ("gpt-5-mini-gs-2025-08-07", "GPT-5 mini — 빠르고 저렴"),
-    ("gpt-4.1-mini-gs-2025-04-14", "GPT-4.1 mini — 추론 없음, 저렴"),
+    ("gpt-5-mini-gs-2025-08-07", "GPT-5 mini"),
+    ("gpt-4.1-mini-gs-2025-04-14", "GPT-4.1 mini"),
     ("gpt-6.1-sol", "GPT-6.1 Sol"),
     ("gpt-6-astra", "GPT-6 Astra"),
     ("claude-opus-5-5", "Claude Opus 5.5"),
@@ -101,14 +101,22 @@ MODES = ("a1", "responses", "chat_completions", ANTHROPIC_MODE, OPENAI_MODE, CHA
 # 계정마다 쓸 수 있는 모델이 달라 로그인 뒤 /v1/models로 받아 바꾼다. 받기 전의 기본값
 CHATGPT_MODELS = [("gpt-6.1-sol", "GPT-6.1 Sol")]
 DEFAULT_CHATGPT_MODEL = CHATGPT_MODELS[0][0]
-CHATGPT_KEY = "chatgpt-plan"   # 로그인했을 때 '키'가 있는 것처럼 넘기는 표시(실제 토큰은 chatgpt_auth가 갖는다)
+CHATGPT_KEY = "chatgpt-plan"
+# 2.9.8: 어느 이용 방식에서든 ChatGPT에 로그인했으면 대화 모델 목록에 'chatgpt:<slug>'로 함께 보인다(그 대화만 요금제로)
+CHATGPT_PREFIX = "chatgpt:"
+
+
+def chatgpt_slug(model):
+    """'chatgpt:<slug>'이면 slug, 아니면 ""."""
+    model = str(model or "")
+    return model[len(CHATGPT_PREFIX):] if model.startswith(CHATGPT_PREFIX) and len(model) > len(CHATGPT_PREFIX) else ""   # 로그인했을 때 '키'가 있는 것처럼 넘기는 표시(실제 토큰은 chatgpt_auth가 갖는다)
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 # 기본 목록. '모델 목록 불러오기'로 이 키로 쓸 수 있는 모델을 OpenAI에서 받아 바꾼다.
 OPENAI_MODELS = [
-    ("gpt-5.1", "GPT-5.1 — 권장: 성능과 비용의 균형"),
-    ("gpt-5.2", "GPT-5.2 — 가장 좋은 성능, 비용 높음"),
-    ("gpt-5-mini", "GPT-5 mini — 빠르고 저렴"),
-    ("gpt-4.1-mini", "GPT-4.1 mini — 추론 없음, 저렴"),
+    ("gpt-5.1", "GPT-5.1"),
+    ("gpt-5.2", "GPT-5.2"),
+    ("gpt-5-mini", "GPT-5 mini"),
+    ("gpt-4.1-mini", "GPT-4.1 mini"),
 ]
 DEFAULT_OPENAI_MODEL = OPENAI_MODELS[0][0]
 OPENAI_LABELS = dict(OPENAI_MODELS)
@@ -118,10 +126,10 @@ _OPENAI_NOT_CHAT = re.compile(r"audio|realtime|transcribe|tts|image|dall-e|embed
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2026-10-21"  # SDK 2.x의 기본 API 버전과 같게 둔다
 ANTHROPIC_MODELS = [
-    ("claude-opus-5-5", "Claude Opus 5.5 — 권장"),
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5 — 빠르고 저렴"),
-    ("claude-haiku-5-5", "Claude Haiku 5.5 — 가장 빠르고 저렴"),
-    ("claude-fable-5-1", "Claude Fable 5.1 — 가장 높은 성능, 비용 높음"),
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ("claude-haiku-5-5", "Claude Haiku 5.5"),
+    ("claude-fable-5-1", "Claude Fable 5.1"),
 ]
 DEFAULT_ANTHROPIC_MODEL = ANTHROPIC_MODELS[0][0]
 ANTHROPIC_LABELS = dict(ANTHROPIC_MODELS)
@@ -297,12 +305,22 @@ def list_models(api_key, chat_completions_url, timeout=20):
     return ids
 
 
+def model_name(label):
+    """2.9.8: 화면에는 모델 이름만(목록·서버 카탈로그의 '— 권장', '(가장 좋은 …)' 같은 설명은 뺀다)."""
+    label = str(label or "")
+    name = re.split(r"\s+[—–]\s+|\s+-\s+", label, maxsplit=1)[0]
+    name = re.sub(r"\s*\((?:[^)]*(?:권장|추천|가장|기본|저렴|빠르|비용|성능)[^)]*)\)", "", name)
+    return name.strip() or label
+
+
 def model_label(model_id):
+    if chatgpt_slug(model_id):
+        return "ChatGPT · " + model_label(chatgpt_slug(model_id))
     for rows in ((_catalog or {}).get("modes") or {}).values():
         for m, label in rows:
             if m == model_id:
-                return label
-    return MODEL_LABELS.get(model_id) or ANTHROPIC_LABELS.get(model_id) or OPENAI_LABELS.get(model_id, model_id)
+                return model_name(label)
+    return model_name(MODEL_LABELS.get(model_id) or ANTHROPIC_LABELS.get(model_id) or OPENAI_LABELS.get(model_id, model_id))
 
 
 def transcribe(api_key, chat_completions_url, wav_b64, language=None, context="", model=STT_MODEL, timeout=120):
@@ -604,7 +622,7 @@ def _check_a1_error(text):
     match = _A1_ERROR_RE.match(text or "")
     if match:
         raise ApiError(f"기본(a1/gpt) 서버가 답변 대신 오류 {match.group(1)}을(를) 돌려줬습니다. "
-                       "설정 → API 방식에서 'OpenAI 호환 API'를 고르세요(주소는 비워 두면 POSTECH 주소를 씁니다).")
+                       "설정 → AI 모델 이용 방식에서 'OpenAI 호환 API'를 고르세요(주소는 비워 두면 POSTECH 주소를 씁니다).")
 
 
 # ---- 개인 Claude API(Anthropic Messages API) ----
@@ -925,7 +943,7 @@ def _openai_status_error(status, detail=""):
         message = detail
     message = str(message)[:300]
     if status == 401:
-        return ApiError("OpenAI API 키가 올바르지 않습니다(401). 설정 → API 방식 '일반 AI 모델 (GPT)'에서 키를 확인하세요.")
+        return ApiError("OpenAI API 키가 올바르지 않습니다(401). 설정 → AI 모델 이용 방식 '일반 AI 모델 (GPT)'에서 키를 확인하세요.")
     if status == 403:
         return ApiError(f"이 OpenAI 키로는 이 모델이나 기능을 쓸 수 없습니다(403): {message}")
     if status == 404:
@@ -937,7 +955,7 @@ def _openai_status_error(status, detail=""):
 
 def _ask_openai(api_key, message, timeout, settings, on_delta, cancelled, images=None):
     if not api_key:
-        raise ApiError("OpenAI API 키가 없습니다. 설정 → API 방식 '일반 AI 모델 (GPT)'에서 키를 입력하세요.")
+        raise ApiError("OpenAI API 키가 없습니다. 설정 → AI 모델 이용 방식 '일반 AI 모델 (GPT)'에서 키를 입력하세요.")
     url = f"{OPENAI_BASE_URL}/responses"
     headers = _openai_headers(api_key, **{"Content-Type": "application/json"})
     payload = _responses_payload(settings.model, message, images, on_delta, settings.effort)
@@ -1016,7 +1034,7 @@ def plan_error(status, detail="", code=None):
             detail = body["detail"]
     if code == PLAN_LIMIT:
         return PlanLimitError("ChatGPT 요금제 사용 한도에 도달했습니다. 'ChatGPT 사용량 관리'에서 확인하거나, 한도가 풀린 뒤 "
-                              "다시 하세요(다른 API 방식으로 바꿔 계속할 수도 있습니다).")
+                              "다시 하세요(다른 AI 모델 이용 방식으로 바꿔 계속할 수도 있습니다).")
     if code == PLAN_UNSUPPORTED:
         return ApiError(f"ChatGPT 요금제로는 이 기능을 쓸 수 없습니다({param or '알 수 없는 항목'}).")
     if code in _PLAN_ERRORS:
@@ -1048,6 +1066,10 @@ def _chatgpt_payload(model, message, images, effort=""):
     return payload
 
 
+class _ChatgptCut(Exception):
+    """스트림이 response.completed 없이, 받은 글도 없이 끝났다(진단 내용을 담는다)."""
+
+
 def _ask_chatgpt(message, timeout, settings, on_delta, cancelled, images=None):
     import chatgpt_auth
     try:
@@ -1056,11 +1078,24 @@ def _ask_chatgpt(message, timeout, settings, on_delta, cancelled, images=None):
         raise ApiError(str(e)) from None
     url = f"{chatgpt_auth.API_BASE}/responses"
     payload = _chatgpt_payload(settings.model, message, images, settings.effort)
-    for attempt in range(3):
+    # 2.9.8: 추론 모델은 첫 글자가 나오기 전에 오래 생각할 수 있어 읽기 대기 시간을 넉넉히 둔다
+    timeout = max(int(timeout or 0), CHATGPT_READ_TIMEOUT)
+    cut = None
+    for attempt in range(4):
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream"}
         response = _send("POST", url, headers, payload, timeout, stream=True)
         if response.status_code == 200:
-            return _read_chatgpt_stream(response, on_delta, cancelled)
+            try:
+                return _read_chatgpt_stream(response, on_delta, cancelled)
+            except _ChatgptCut as e:
+                # 2.9.8: 아무것도 받지 못하고 끊겼다 — 한 번 더 보낸다(받은 글이 있으면 _read_chatgpt_stream이 그것을 돌려준다)
+                cut = e
+                if cancelled and cancelled():
+                    return "", None
+                if attempt == 0:
+                    time.sleep(1)
+                    continue
+                break
         detail = response.text[:2000]
         response.close()
         err = plan_error(response.status_code, detail)
@@ -1075,33 +1110,117 @@ def _ask_chatgpt(message, timeout, settings, on_delta, cancelled, images=None):
             time.sleep(2 * (attempt + 1))     # 잠시 쓸 수 없음: 짧게 기다렸다 다시(토큰은 그대로)
             continue
         raise err
+    if cut is not None:
+        _save_chatgpt_diag(str(cut))
+        raise ApiError(f"ChatGPT가 답을 보내지 않고 연결을 끝냈습니다. 잠시 뒤 다시 보내 주세요. (진단: {cut})")
     raise ApiError("ChatGPT 요금제로 답을 받지 못했습니다.")
 
 
+CHATGPT_READ_TIMEOUT = 600
+_CHATGPT_DONE = ("response.completed", "response.done")
+
+
+def _chatgpt_events(response, seen):
+    """2.9.8: Content-Type과 상관없이 SSE(data:·event:), JSON Lines, JSON 한 덩어리를 모두 읽어 (event, data)를 내놓는다.
+    (2.9.7은 text/event-stream이라고 적힌 응답만 SSE로 읽어, 다른 형식으로 오면 모든 이벤트를 버리고 '끊겼다'고 했다.)
+    seen에는 진단용 정보(형식, 받은 바이트, 앞부분)를 적는다."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    seen.setdefault("content_type", response.headers.get("Content-Type", ""))
+    seen.setdefault("bytes", 0)
+    seen.setdefault("head", "")
+    buf, event, data, plain, yielded = "", None, [], [], False
+
+    def handle(line):
+        nonlocal event, data, yielded
+        line = line.rstrip("\r")
+        if not line.strip():
+            if data:
+                out = (event, "\n".join(data))
+                event, data = None, []
+                yielded = True
+                return [out]
+            event = None
+            return []
+        if line.startswith(":"):
+            return []                                   # SSE 주석(연결 유지)
+        field, sep, value = line.partition(":")
+        if sep and field in ("data", "event", "id", "retry"):
+            value = value[1:] if value.startswith(" ") else value
+            if field == "data":
+                data.append(value)
+            elif field == "event":
+                event = value
+            return []
+        stripped = line.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                json.loads(stripped)
+                yielded = True
+                return [(None, stripped)]               # JSON Lines
+            except ValueError:
+                pass
+        plain.append(line)                              # 여러 줄에 걸친 JSON 한 덩어리 등
+        return []
+
+    for raw in response.iter_content(chunk_size=None):
+        seen["bytes"] += len(raw)
+        text = decoder.decode(raw)
+        if len(seen["head"]) < 600:
+            seen["head"] += text[:600 - len(seen["head"])]
+        buf += text
+        while "\n" in buf:
+            line, buf = buf.split("\n", 1)
+            yield from handle(line)
+    buf += decoder.decode(b"", final=True)
+    if buf:
+        yield from handle(buf)
+    yield from handle("")
+    if plain and not yielded:
+        whole = "\n".join(plain).strip()
+        try:
+            json.loads(whole)
+            yield None, whole
+        except ValueError:
+            pass
+
+
 def _read_chatgpt_stream(response, on_delta, cancelled):
-    """response.completed를 받아야 성공. failed·incomplete·끊김은 각각 알린다."""
-    text, usage, done = "", None, False
+    """response.completed(또는 response.done)를 받으면 성공. failed·incomplete는 각각 알린다.
+    2.9.8: 완료 이벤트 없이 끝나도 받은 글이 있으면 그 글을 돌려준다(글이 하나도 없을 때만 _ChatgptCut)."""
+    text, usage, done, finished_parts, kinds = "", None, False, [], []
+    seen = {}
     try:
-        for event, data in _events(response):
+        for event, data in _chatgpt_events(response, seen):
             if cancelled and cancelled():
                 return text, usage
+            if data.strip() == "[DONE]":
+                break
             try:
-                obj = json.loads(data) if event is not RAW else None
+                obj = json.loads(data)
             except ValueError:
                 obj = None
             if not isinstance(obj, dict):
                 continue
-            kind = obj.get("type") or event or ""
+            kind = str(obj.get("type") or event or "")
+            if not kind and obj.get("object") == "response":
+                kind = "response." + str(obj.get("status") or "completed")
+                obj = {"type": kind, "response": obj}
+            if kind and (not kinds or kinds[-1] != kind):
+                kinds.append(kind)
             if kind == "response.output_text.delta":
                 text += str(obj.get("delta", ""))
                 if on_delta:
                     on_delta(text)
-            elif kind == "response.completed":
-                final = _response_text(obj.get("response") or {})
-                text, usage, done = (final or text), _usage(obj.get("response") or obj) or _usage(obj), True
+            elif kind == "response.output_text.done" and isinstance(obj.get("text"), str):
+                finished_parts.append(obj["text"])
+            elif kind in _CHATGPT_DONE:
+                body = obj.get("response") if isinstance(obj.get("response"), dict) else obj
+                final = _response_text(body)
+                text, usage, done = (final or text or "".join(finished_parts)), _usage(body) or _usage(obj), True
                 break
             elif kind == "response.incomplete":
                 reason = ((obj.get("response") or {}).get("incomplete_details") or {}).get("reason") or ""
+                text = text or "".join(finished_parts)
                 if text:
                     return text + f"\n\n(답이 중간에 끊겼습니다{': ' + reason if reason else ''})", usage
                 raise ApiError(f"ChatGPT가 답을 끝내지 못했습니다{': ' + reason if reason else ''}.")
@@ -1109,12 +1228,31 @@ def _read_chatgpt_stream(response, on_delta, cancelled):
                 code, _ = _plan_code((obj.get("response") or {}) if kind == "response.failed" else obj)
                 raise plan_error(0, json.dumps(obj)[:2000], code=code or "")
     except requests.RequestException as e:
+        if text or finished_parts:
+            return (text or "".join(finished_parts)) + "\n\n(연결이 끊겨 답이 잘렸을 수 있습니다)", usage
         raise ApiError(f"네트워크 오류(스트리밍 중): {e}") from e
     finally:
         response.close()
-    if not done:
-        raise ApiError("ChatGPT 응답이 중간에 끊겼습니다. 다시 시도하세요.")
-    return text, usage
+    if done:
+        return text, usage
+    if finished_parts and len("".join(finished_parts)) >= len(text):
+        return "".join(finished_parts), usage           # 글은 다 받았고 마지막 완료 이벤트만 오지 않았다
+    if text:
+        return text + "\n\n(연결이 끝나 답이 잘렸을 수 있습니다)", usage
+    head = " ".join(seen.get("head", "").split())[:160]
+    raise _ChatgptCut(f"형식 {seen.get('content_type') or '없음'}, {seen.get('bytes', 0)}바이트, "
+                      f"이벤트 {', '.join(kinds[-6:]) or '없음'}" + (f", 앞부분 '{head}'" if head and not kinds else ""))
+
+
+def _save_chatgpt_diag(text):
+    """마지막 실패의 진단(형식·이벤트 이름, 토큰은 없음)을 앱 폴더에 남긴다. 문의할 때 보여 줄 수 있게."""
+    try:
+        import storage
+        path = storage.APP_DIR / "logs" / "chatgpt-last-error.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n", encoding="utf-8")
+    except Exception:
+        pass
 
 
 # ---- 공통 ----

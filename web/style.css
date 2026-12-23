@@ -179,12 +179,15 @@ svg { width: 18px; height: 18px; flex: none; }
   flex: 1; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   padding-left: 6px;
 }
-.thread-model-picker { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; }
+/* 2.9.8: 대화 모델·추론 강도는 입력란 오른쪽(보내기 버튼 옆)에 테두리 없는 작은 선택 칸으로 */
+.thread-model-picker { display: flex; align-items: center; color: var(--text-2); font-size: 12px; min-width: 0; }
 .thread-model-picker select {
-  max-width: 240px; min-width: 130px; border: 1px solid var(--border); border-radius: 8px;
-  padding: 6px 8px; background: var(--bg); color: var(--text); font: 13px var(--font);
+  max-width: 200px; min-width: 0; border: 0; border-radius: 8px; cursor: pointer;
+  padding: 5px 6px; background: transparent; color: var(--text-2); font: 13px var(--font);
 }
-.thread-model-picker select:focus { outline: 2px solid var(--border); }
+.thread-model-picker select:hover { background: var(--hover); color: var(--text); }
+.thread-model-picker select:focus-visible { outline: 2px solid var(--border); }
+.thread-model-picker select:disabled { cursor: default; opacity: .6; }
 /* 2.9.3 회원 베타: 모델 옆 추론 강도 */
 .effort-picker select { min-width: 0; width: auto; max-width: 90px; }
 .effort-picker.muted { opacity: .5; }
@@ -337,7 +340,7 @@ svg { width: 18px; height: 18px; flex: none; }
 .send:disabled { opacity: .25; cursor: default; }
 .send svg { width: 18px; height: 18px; }
 .composer-left { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; }
-.composer-right { display: flex; align-items: center; gap: 2px; flex: none; }
+.composer-right { display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; }
 .icon-btn.voice-btn { width: 34px; height: 34px; color: var(--text-2); border-radius: 50%; }
 .icon-btn.voice-btn svg { width: 19px; height: 19px; }
 .icon-btn.voice-btn[aria-pressed="true"] { color: var(--text); background: var(--active); }
@@ -538,12 +541,10 @@ pre.bib div { white-space: pre-wrap; }
   #app.collapsed #sidebar { margin-left: 0; transform: translateX(-100%); box-shadow: none; }
   #app:not(.collapsed)::after { content: ""; position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 30; }
   #topbar { height: 52px; padding: 0 6px; }
-  .thread-model-picker span { display: none; }
-  .thread-model-picker select { min-width: 90px; max-width: 145px; padding: 5px 4px; font-size: 12px; }
-  .effort-picker select { min-width: 0; max-width: 64px; }
+  .thread-model-picker select { max-width: 120px; padding: 5px 2px; font-size: 12px; }
+  .effort-picker select { min-width: 0; max-width: 58px; }
   /* 2.9.3 회원(추론·공유·우편함이 있을 때): 휴대폰 폭에서도 위쪽 막대가 넘치지 않게 모델 칸과 간격을 줄인다 */
   #topbar:has(#btn-mailbox:not([hidden])) { gap: 2px; }
-  #topbar:has(#btn-mailbox:not([hidden])) #thread-model { min-width: 0; max-width: 100px; }
   #topbar:has(#btn-mailbox:not([hidden])) #chat-title { padding-left: 0; }
   .mode-toggle { white-space: nowrap; }
   .mode-toggle { gap: 4px; padding: 6px 4px; }
@@ -886,8 +887,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 textarea.mail-reply { width: 100%; box-sizing: border-box; font-family: inherit; }
 @media (max-width: 370px) {
   /* 2.9.3 회원: 360px 폭 휴대폰 */
-  #topbar:has(#btn-mailbox:not([hidden])) #thread-model { max-width: 68px; }
-  #topbar:has(#btn-mailbox:not([hidden])) .effort-picker select { max-width: 46px; padding: 5px 2px; }
+  .thread-model-picker select { max-width: 96px; }
+  .effort-picker select { max-width: 46px; }
   #topbar:has(#btn-mailbox:not([hidden])) .icon-btn { width: 28px; min-width: 28px; }
 }
 
@@ -965,5 +966,13 @@ body.in-room #ws-chip, body.in-room #btn-share { display: none; }
 /* 2.9.7 ChatGPT 요금제(chatgpt.js) */
 .gpt-status { font-size: 13px; }
 .gpt-usage-link { color: inherit; text-decoration: underline; }
-.chatgpt-badge { font-size: 12px; color: var(--text-3); white-space: nowrap; margin-left: 6px; align-self: center; }
+/* 2.9.8: 입력란 바로 아래 한 줄(터치 기기에서도 보인다) */
+.plan-line { text-align: center; padding: 6px 0 0; }
+.plan-line:empty, .plan-line:not(:has(.chatgpt-badge:not([hidden]))) { display: none; }
+.chatgpt-badge { font-size: 12px; color: var(--text-3); white-space: nowrap; }
 .chatgpt-badge a { color: inherit; text-decoration: underline; }
+
+/* 2.9.8 공용 작업 공간 위쪽: 제목 다음 줄에 '관리'·'공유 드라이브'를 왼쪽 정렬로 나란히 */
+.mail-banner.room-banner { justify-content: flex-start; }
+.room-banner .room-banner-title { flex-basis: 100%; }
+.room-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-start; }

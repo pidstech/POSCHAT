@@ -212,7 +212,7 @@ class AnthropicApiTests(unittest.TestCase):
         for name, sdk in self.paths():
             with self.subTest(path=name), patch.object(api, "_sdk_module", sdk):
                 self.assertEqual(api.list_anthropic_models(GOOD_KEY), ["claude-opus-5-5", "claude-haiku-5-5"])
-        self.assertEqual(api.model_label("claude-haiku-5-5"), "Claude Haiku 5.5 — 가장 빠르고 저렴")
+        self.assertEqual(api.model_label("claude-haiku-5-5"), "Claude Haiku 5.5")
 
 
 if __name__ == "__main__":
