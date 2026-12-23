@@ -599,8 +599,9 @@ class Agent:
                  api_settings=None, on_delta=None, ai_memory_state=None, on_ai_memory_state=None, policy=None,
                  browser=None, paper=None, review=None, browser_progress=None, browser_paused=None, engine=None,
                  prompt_cache=False, web=True, desktop=None, shared_room=None,
-                 external_request=None, persona=None):
+                 external_request=None, persona=None, own_search_keys=True):
         self.api_key = api_key
+        self.own_search_keys = own_search_keys   # 2.9.11: False면 웹 검색에 개인 Claude·OpenAI 키를 쓰지 않는다(공간 자동화)
         # 원격(SSH) 작업 폴더(1.18)면 RPath: 아래 도구들의 파일 작업이 서버에서 일어난다(remote_fs)
         self.workspace = remote_fs.path_of(workspace) if remote_fs.is_remote(workspace) else \
             (Path(workspace).resolve() if workspace else None)
@@ -1872,7 +1873,7 @@ class Agent:
             raise ToolError("인터넷 도구가 꺼져 있습니다(설정 → 연결·도구의 기능).")
         self.on_status(f"웹 검색 중: {str(query)[:60]}")
         try:
-            results = web_research.search(query, limit)
+            results = web_research.search(query, limit, own_keys=self.own_search_keys)
         except web_research.WebError as e:
             raise ToolError(str(e))
         self._did_work = True

@@ -46,6 +46,24 @@ class RoomAutoLogicTests(unittest.TestCase):
         self.assertFalse(room_auto.judge_yes("NO"))
         self.assertIn("자동 응답", room_auto.describe(st, "a@example.com"))
         self.assertIn("모두 껐습니다", room_auto.describe(room_auto.default(), "a@example.com"))
+        self.assertIn("POSTECH GenAI", room_auto.describe(st, "a@example.com"))
+        self.assertTrue(room_auto.is_auto(["s", "t", "1", [], [], {"auto": 1}]))
+        self.assertFalse(room_auto.is_auto(["s", "t", "1", [], []]))
+
+    def test_web_search_without_own_keys(self):
+        """자동화의 웹 검색은 개인 Claude·OpenAI 키(공식 웹 검색)를 쓰지 않는다."""
+        import web_research
+        import web_search_api
+        web_research._cache.clear()
+        with patch.object(web_research, "_has_firecrawl", return_value=False), \
+                patch.object(web_research, "_ddg", side_effect=web_research.WebError("막힘")), \
+                patch.object(web_research, "_wikipedia", return_value=[{"title": "위키", "url": "https://w.example", "snippet": ""}]), \
+                patch.object(web_search_api, "search", return_value=[{"title": "키", "url": "https://k.example", "snippet": ""}]) as paid:
+            self.assertEqual(web_research.search("질문 하나", own_keys=False)[0]["title"], "위키")
+            self.assertEqual(paid.call_count, 0)
+            self.assertEqual(web_research.search("질문 둘")[0]["title"], "키")
+            self.assertEqual(paid.call_count, 1)
+        web_research._cache.clear()
 
 
 class RoomAutoFlowTests(RoomFlowTests):
@@ -152,6 +170,130 @@ class RoomAutoFlowTests(RoomFlowTests):
         # 내가 올린 파일로는 내 자동화가 돌지 않는다
         self.assertTrue(self.bridge.room_drive_upload(host_thread, "up11112222", "데이터", "내것.csv", 0, b64, True)["ok"])
         self.assertEqual(self.sync_counting(hub), [])
+
+    # ---- 2.9.11: 자동 응답·자동화는 POSTECH GenAI API로만(ChatGPT 요금제·개인 API 키는 쓰지 않는다) ----
+
+    ALL_RULES = [{"trigger": "keyword", "keywords": "#정리", "name": "정리", "instruction": "표로 정리"},
+                 {"trigger": "smart", "condition": "수치가 올라왔을 때", "name": "수치", "instruction": "그래프로"},
+                 {"trigger": "file", "folder": "데이터", "name": "새 데이터", "instruction": "CSV를 요약"}]
+
+    def set_model(self, thread_id, model):
+        import storage
+        with self.bridge._lock:
+            thread = storage.load_thread(thread_id)
+            thread["model"] = model
+            storage.save_thread(thread)
+
+    def runs_seen(self, hub, rounds=2):
+        """동기화하며 이 기기에서 돈 에이전트마다 (키, 이용 방식, 모델, 개인 키로 웹 검색, task)."""
+        import main
+        seen = []
+
+        def fake(self_, history, task, *a, **k):
+            seen.append((self_.api_key, self_.api_settings.mode, self_.api_settings.model, self_.own_search_keys, task))
+            return "답"
+        with patch.object(main.Agent, "run", fake):
+            for _ in range(rounds):
+                hub.sync()
+                time.sleep(0.3)
+                self.wait(lambda: not self.bridge._chat_runs)
+        return seen
+
+    def test_automation_runs_only_on_postech_genai(self):
+        import api
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        self.auto(host_thread, respond=True)
+        cases = [(api.CHATGPT_PREFIX + api.DEFAULT_CHATGPT_MODEL, {}),                         # 이 대화만 ChatGPT 요금제
+                 ("auto", {"api_mode": api.CHATGPT_MODE}),                                     # 기본 이용 방식이 ChatGPT 요금제
+                 ("claude-opus-5-5", {"api_mode": api.ANTHROPIC_MODE, "anthropic_api_key": "sk-ant-x"})]   # 개인 Claude 키
+        for i, (model, config) in enumerate(cases):
+            self.as_("b@example.com")
+            hub.sync()
+            self.run_mine(member_thread, f"@a 이것 좀 봐 줄래? {i}")
+            self.as_("a@example.com")
+            self.set_model(host_thread, model)
+            with patch.dict(self.bridge._config, config), patch.object(self.bridge, "_chatgpt_key", return_value=api.CHATGPT_KEY):
+                st = self.bridge.room_auto_get(host_thread)["auto"]
+                seen = self.runs_seen(hub)
+            self.assertEqual(len(seen), 1, (model, seen))
+            key, mode, gen_model, own_keys, task = seen[0]
+            self.assertEqual((key, mode, own_keys), ("test-key", api.DEFAULT_MODE, False), model)
+            self.assertIn(gen_model, {m for m, _ in api.MODELS}, model)
+            self.assertIn(f"봐 줄래? {i}", task)
+            self.assertEqual((st["blocked"], st["gen_only"]), ("", room_auto.GEN_ONLY))
+            self.assertTrue(st["gen_model"])
+        # POSTECH 이용 방식이면 그 방식과 대화의 POSTECH 모델을 그대로 쓴다
+        key, settings = self.bridge._room_auto_api({"model": "claude-opus-5-5"})
+        self.assertEqual((key, settings.mode, settings.model), ("test-key", api.DEFAULT_MODE, "claude-opus-5-5"))
+        # AI 판단도 POSTECH GenAI로만 묻는다
+        self.set_model(host_thread, api.CHATGPT_PREFIX + api.DEFAULT_CHATGPT_MODEL)
+        with patch.dict(self.bridge._config, {"api_mode": api.CHATGPT_MODE}), patch.object(api, "ask", return_value="NO") as ask:
+            self.assertEqual(self.bridge._room_judge(host_thread, "판단?"), "NO")
+        self.assertEqual((ask.call_args[0][0], ask.call_args[1]["settings"].mode), ("test-key", api.DEFAULT_MODE))
+
+    def test_automation_stops_without_postech_key_or_in_local_only(self):
+        import api
+        import main
+        import storage
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        self.auto(host_thread, respond=True, rules=self.ALL_RULES)
+        b64 = base64.b64encode(b"a,b\n1,2\n").decode()
+        for n, (stop, why) in enumerate(((patch.object(self.bridge, "_postech_key", return_value=""), room_auto.NO_GEN_KEY),
+                                         (patch.object(main.adaptive_engine, "local_only", return_value=True), room_auto.LOCAL_ONLY))):
+            self.as_("b@example.com")
+            hub.sync()
+            for text in ("@a 이것 좀 봐 줄래?", "#정리 부탁", "정확도 0.91 나왔어요"):
+                self.run_mine(member_thread, text)
+            self.assertTrue(self.bridge.room_drive_upload(member_thread, f"up{n}2345678", "데이터", f"결과{n}.csv", 0, b64, True)["ok"])
+            self.as_("a@example.com")
+            with stop, patch.object(api, "ask", side_effect=AssertionError("판단을 물으면 안 된다")):
+                seen = self.runs_seen(hub)
+                st = self.bridge.room_auto_get(host_thread)["auto"]
+            self.assertEqual(seen, [], why)
+            self.assertEqual((st["blocked"], st["gen_model"]), (why, ""))
+            self.assertEqual((st["remaining"], st["judges_left"]), (20, room_auto.JUDGE_CAP))   # 횟수도 쓰지 않는다
+            notes = [m["content"] for m in storage.load_thread(host_thread)["messages"] if m["role"] == "room"]
+            self.assertEqual(notes.count(why), 1, notes)                                        # 알림은 하루 한 번
+        self.assertFalse(hub._load()["pending"].get(rid) or hub._load()["inflight"].get(rid))
+
+    def test_my_messages_and_automation_run_separately(self):
+        """내 메시지는 대화 모델(ChatGPT 요금제)로, 자동으로 시작한 일은 그다음에 POSTECH GenAI로 따로 돈다."""
+        import api
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        self.set_model(host_thread, api.CHATGPT_PREFIX + api.DEFAULT_CHATGPT_MODEL)
+        hub._enqueue(rid, "b@example.com", "남이 부른 일", "x1", auto=1)
+        hub._enqueue(rid, "a@example.com", "내가 쓴 메시지", "x2")
+        with patch.object(self.bridge, "_chatgpt_key", return_value=api.CHATGPT_KEY):
+            seen = self.runs_seen(hub, rounds=3)
+        self.assertEqual([(s[0], s[1], s[3]) for s in seen],
+                         [(api.CHATGPT_KEY, api.CHATGPT_MODE, True), ("test-key", api.DEFAULT_MODE, False)], seen)
+        self.assertIn("내가 쓴 메시지", seen[0][4])
+        self.assertNotIn("남이 부른 일", seen[0][4])
+        self.assertIn("남이 부른 일", seen[1][4])
+
+    def test_automated_run_refuses_anything_but_postech(self):
+        """마지막 방어: 자동으로 시작한 실행은 POSTECH 키가 없으면 시작하지 않고, POSTECH 방식이 아닌 설정이면 돌지 않는다."""
+        import api
+        import main
+        import storage
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        room = hub.rooms[rid]
+        with patch.object(self.bridge, "_postech_key", return_value=""):
+            self.assertEqual(self.bridge._room_run(host_thread, "남이 시작한 일", set(), room, auto=True),
+                             {"ok": False, "error": room_auto.NO_GEN_KEY})
+        bad = api.ApiSettings(mode=api.CHATGPT_MODE, model=api.DEFAULT_CHATGPT_MODEL)
+        with patch.object(self.bridge, "_room_auto_api", return_value=("k", bad)), \
+                patch.object(main.Agent, "run", side_effect=AssertionError("돌면 안 된다")) as run:
+            self.assertTrue(self.bridge._room_run(host_thread, "남이 시작한 일", set(), room, auto=True)["ok"])
+            self.wait(lambda: not self.bridge._chat_runs)
+        self.assertEqual(run.call_count, 0)
+        last = storage.load_thread(host_thread)["messages"][-1]
+        self.assertEqual(last["role"], "error")
+        self.assertIn("POSTECH GenAI", last["content"])
 
 
 def load_tests(loader, tests, pattern):

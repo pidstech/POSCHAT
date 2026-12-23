@@ -838,16 +838,34 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         hub = self._rooms()
         return self._room_call(lambda: {"auto": hub.auto_save(thread_id, settings)})
 
+    def _room_auto_api(self, thread=None):
+        """2.9.11 공용 공간의 자동 응답·자동화가 쓸 (POSTECH 키, ApiSettings), 쓸 수 없으면 (None, 이유).
+
+        대화 모델(ChatGPT 요금제·개인 Claude·OpenAI API·자동·로컬)과 관계없이 언제나 POSTECH GenAI API로만 한다(room_auto.GEN_ONLY).
+        지금 이용 방식이 POSTECH이면 그 방식·주소를, 아니면 기본 방식(OpenAI 호환)을 쓴다. 모델은 대화 모델이 POSTECH 목록에
+        있으면 그것, 아니면 POSTECH 기본 모델."""
+        import room_auto
+        if adaptive_engine.local_only(self._config):
+            return None, room_auto.LOCAL_ONLY
+        key = self._postech_key()
+        if not key:
+            return None, room_auto.NO_GEN_KEY
+        mode = self._mode() if self._mode() in api.POSTECH_MODES else api.DEFAULT_MODE
+        settings = ApiSettings.from_config({**self._config, "api_mode": mode})
+        allowed = [m for m, _ in self._models(mode)]
+        model = (thread or {}).get("model")
+        if model in allowed:
+            settings.model = model
+        elif settings.model not in allowed:
+            settings.model = allowed[0]
+        return key, settings
+
     def _room_judge(self, thread_id, prompt):
-        """'AI가 판단해 맞으면' 자동화: 이 공간 대화의 내 모델에 짧게 묻는다(내 키·요금제, 로컬 모델이면 그대로 Cloud로 가지 않는다)."""
-        thread = storage.load_thread(thread_id) or {}
-        model = thread.get("model")
-        if adaptive_engine.local_only(self._config) and not self._thread_routed(model):
+        """'AI가 판단해 맞으면' 자동화: POSTECH GenAI API로만 짧게 묻는다(2.9.11, room_auto.GEN_ONLY). 못 쓰면 ""."""
+        key, settings = self._room_auto_api(storage.load_thread(thread_id) or {})
+        if key is None:
             return ""
-        api_key = self._key_for(model)
-        if not api_key and self._api_needed(self._config, model):
-            return ""
-        return api.ask(api_key, prompt, timeout=60, settings=self._thread_api_settings(thread))
+        return api.ask(key, prompt, timeout=60, settings=settings)
 
     def room_post(self, thread_id, text, attachment_ids=None, chat=False):
         """2.9.9: chat=True면 사람끼리 나누는 일반 메시지(에이전트가 답하지 않는다, 키 필요 없음)."""
@@ -988,16 +1006,23 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             hub.wake()
         return {"ok": True}
 
-    def _room_run(self, thread_id, task, exclude_ids, room, attached=()):
-        """내가 공간에 보낸 메시지(이미 대화에 넣음)로 내 에이전트를 돌린다(2.9.5: 내 API 키). {"ok"} / {"retry"} / {"error"}."""
+    def _room_run(self, thread_id, task, exclude_ids, room, attached=(), auto=False):
+        """내가 공간에 보낸 메시지(이미 대화에 넣음)로 내 에이전트를 돌린다(2.9.5: 내 API 키). {"ok"} / {"retry"} / {"error"}.
+        auto: 2.9.11 자동 응답·자동화로 시작한 일 — 대화 모델과 관계없이 POSTECH GenAI API로만 돌린다(_room_auto_api)."""
         thread = storage.load_thread(thread_id)
         if thread is None:
             return {"ok": False, "error": "대화를 찾지 못했습니다."}
-        api_key = self._key_for(thread.get("model"))
-        if not api_key and self._api_needed(self._config, thread.get("model")):
-            return {"ok": False, "error": "API 키가 없습니다(설정에서 넣으세요)."}
-        if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
-            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 '자동'이나 로컬 모델로)."}
+        gen = None
+        if auto:
+            api_key, gen = self._room_auto_api(thread)
+            if api_key is None:
+                return {"ok": False, "error": gen}
+        else:
+            api_key = self._key_for(thread.get("model"))
+            if not api_key and self._api_needed(self._config, thread.get("model")):
+                return {"ok": False, "error": "API 키가 없습니다(설정에서 넣으세요)."}
+            if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
+                return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 '자동'이나 로컬 모델로)."}
         workspace = str(storage.session_dir(thread_id))
         with self._lock:
             if thread_id in self._chat_runs:
@@ -1007,7 +1032,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             self._busy = True
             self._run_id += 1
             run_id = self._run_id
-            self._chat_runs[thread_id] = {"id": run_id, "cancel": threading.Event(), "allow": set()}
+            self._chat_runs[thread_id] = {"id": run_id, "cancel": threading.Event(), "allow": set(), "api_settings": gen}
         self._push({"type": "room_run", "thread_id": thread_id})
         threading.Thread(target=self._work, daemon=True,
                          args=(run_id, thread_id, history, task, True, None, api_key, workspace, list(attached), None, False)).start()
@@ -2320,10 +2345,15 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         external = bool(room or request)
         if external:
             desktop = False
+        # 2.9.11: 공간의 자동 응답·자동화는 정해 둔 POSTECH GenAI 설정으로만(대화 모델·자동 선택을 쓰지 않는다)
+        forced_api = run.get("api_settings")
+        if forced_api is not None and forced_api.mode not in api.POSTECH_MODES:
+            raise ApiError("공용 공간 자동화는 POSTECH GenAI API로만 실행합니다.")
         # 1.17: 대화의 모델이 '자동'·로컬이면 Adaptive 엔진이 단계마다 고른다(라우팅 표시는 route 이벤트로 화면에)
-        engine = self._make_engine(thread, api_key, lambda: not alive(),
-                                   on_event=lambda ev: alive() and self._push({"type": "route", "thread_id": thread_id, **ev}),
-                                   area="agent" if agent_mode and workspace else "chat")
+        engine = None if forced_api is not None else self._make_engine(
+            thread, api_key, lambda: not alive(),
+            on_event=lambda ev: alive() and self._push({"type": "route", "thread_id": thread_id, **ev}),
+            area="agent" if agent_mode and workspace else "chat")
         block_tools = engine is not None and adaptive_engine.local_only(self._config) and \
             adaptive_engine.settings(self._config)["local_only_tools"] == "block"
         with self._lock:
@@ -2352,7 +2382,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             share_threads=bool(self._config.get("share_threads", True)) and not external,
             mcp=(lambda: manager.ensure(self._config, workspace, on_status)) if agent_mode and workspace and not block_tools
             and not external else None,
-            api_settings=self._thread_api_settings(thread),
+            api_settings=forced_api or self._thread_api_settings(thread),
             on_delta=on_delta,
             ai_memory_state=thread.get("ai_memory"),
             on_ai_memory_state=save_ai_memory_state,
@@ -2373,6 +2403,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             external_request=request,
             # 2.9.11 Agents: 이 대화에서 고른 에이전트(만든 에이전트면 지시문·읽기 전용). 공간·다른 회원의 요청에는 쓰지 않는다
             persona=None if external or not agent_mode else agents_store.resolve(thread.get("agent"))[1],
+            own_search_keys=forced_api is None,
         )
         started, outcome = time.monotonic(), "done"
         try:

@@ -79,7 +79,7 @@ ROOM_DRIVE_TOTAL = 2 * 1024 * 1024 * 1024  # 서버 전체
 ROOM_DRIVE_ENTRIES = 20000                 # 공간마다 항목(지운 기록 포함)
 DRIVE_PAGE = 500
 # 2.9.7 보안: 한 회원이 서버 전체 상한을 혼자 채우지 못하게 회원별 상한을 둔다
-USER_DRIVE_BYTES = 600 * 1024 * 1024       # 한 회원이 올린 공유 드라이브 파일(모든 공간 합)
+USER_DRIVE_BYTES = 200 * 1024 * 1024       # 한 회원이 올린 공유 드라이브 파일(모든 공간 합, 저장된 암호문 — 원본의 약 4/3)
 USER_DRIVE_ENTRIES = 20000
 USER_FILE_BYTES = 200 * 1024 * 1024        # 한 회원이 보내 아직 받지 않은 공간 파일
 USER_MSG_BYTES = 100 * 1024 * 1024         # 한 회원이 보낸 공간 메시지(보관 중인 것)
@@ -718,7 +718,7 @@ def _room_methods(cls):
 
         def run(con):
             con.execute("DELETE FROM room_drive WHERE body IS NULL AND updated < ?", (now - TOMBSTONE_DAYS * 86400,))
-            row = con.execute("SELECT seq, size FROM room_drive WHERE room=? AND entry=?", (room_id, entry)).fetchone()
+            row = con.execute("SELECT seq, size, by_user FROM room_drive WHERE room=? AND entry=?", (room_id, entry)).fetchone()
             current = row["seq"] if row else 0
             if base != current:
                 raise ApiError(409, "그 사이 다른 사람이 이 파일을 바꿨습니다.", {"seq": current})
@@ -729,10 +729,14 @@ def _room_methods(cls):
                     raise ApiError(413, f"공유 드라이브의 파일이 너무 많습니다({ROOM_DRIVE_ENTRIES:,}개까지).")
                 if con.execute("SELECT COUNT(*) FROM room_drive WHERE by_user=?", (user["id"],)).fetchone()[0] >= USER_DRIVE_ENTRIES:
                     raise ApiError(413, "내가 올린 공유 드라이브 항목이 너무 많습니다.")
-            if size > old:
+            # 회원별 상한: 내 파일을 바꾸면 차이만, 남의 파일을 바꾸면 그 파일이 내 것이 되므로 전체를 센다. 지우기는 막지 않는다
+            grow = size - (old if row and row["by_user"] == user["id"] else 0)
+            if grow > 0 and (data is not None or size > old):
                 mine = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive WHERE by_user=?", (user["id"],)).fetchone()[0]
-                if mine + size > USER_DRIVE_BYTES:
-                    raise ApiError(413, f"내가 올린 공유 드라이브 파일이 너무 많습니다(모든 공간 합 {USER_DRIVE_BYTES // 1024 // 1024}MB).")
+                if mine + grow > USER_DRIVE_BYTES:
+                    raise ApiError(413, f"내가 올린 공유 드라이브 파일이 회원 한도를 넘습니다(모든 공간 합 {USER_DRIVE_BYTES // 1024 // 1024}MB). "
+                                        "내가 올린 파일 중 필요 없는 것을 지우세요.")
+            if size > old:
                 used = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive WHERE room=?", (room_id,)).fetchone()[0]
                 if used - old + size > ROOM_DRIVE_BYTES:
                     raise ApiError(413, f"공유 드라이브가 가득 찼습니다(공간마다 {ROOM_DRIVE_BYTES // 1024 // 1024}MB). "

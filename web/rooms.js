@@ -78,7 +78,7 @@ window.roomBanner = () => {
     h("span", { class: "room-banner-title" }, `👥 공용 작업 공간 · ${host} · 참가자 ${others.length}명`),
     h("div", { class: "room-banner-actions" },
       h("button", { class: "btn", type: "button", id: "room-manage", onclick: () => showRooms(room.id) }, "관리"),
-      h("button", { class: "btn", type: "button", id: "room-auto", title: "@로 불렀을 때 자동 응답, 파일·키워드·AI 판단 자동화(내 크레딧으로만)",
+      h("button", { class: "btn", type: "button", id: "room-auto", title: "@로 불렀을 때 자동 응답, 파일·키워드·AI 판단 자동화(POSTECH GenAI 크레딧으로만)",
         onclick: () => showRoomAuto() }, "⚙ 자동화"),
       window.driveToggle ? h("button", { class: "btn", type: "button", id: "room-drive", title: "모두가 함께 쓰는 파일(오른쪽 패널)",
         onclick: () => driveToggle(!DRIVE.open) }, "📁 공유 드라이브") : null),
@@ -88,7 +88,7 @@ window.roomBanner = () => {
       + "내 기억·다른 대화·커넥터는 쓰지 않으며, 명령 실행은 매번 내가 승인합니다."));
 };
 
-/* 2.9.11 공용 작업 공간의 에이전트끼리 소통·자동화(room_auto.py). 설정은 이 PC의 내 것만, 내 크레딧으로만 일한다 */
+/* 2.9.11 공용 작업 공간의 에이전트끼리 소통·자동화(room_auto.py). 설정은 이 PC의 내 것만, 언제나 POSTECH GenAI(내 크레딧)로만 일한다 */
 const ROOM_TRIGGERS = [["file", "파일이 들어오면"], ["keyword", "메시지에 키워드가 있으면"], ["smart", "AI가 메시지를 보고 판단해 맞으면"]];
 
 async function showRoomAuto() {
@@ -133,6 +133,8 @@ async function showRoomAuto() {
     body: h("div", { class: "room-auto" },
       h("p", {}, "내 에이전트가 이 공간에서 스스로 움직이는 조건을 정합니다. 언제나 ", h("b", {}, "내 PC에서 내 크레딧으로만"),
         " 일하고, 바꾸면 참가자에게 무엇을 켰는지 알립니다."),
+      h("p", { class: "po-card", id: "room-auto-engine", role: "status" }, st.blocked || st.gen_only,
+        st.gen_model ? h("small", { class: "muted", style: "display:block" }, `자동화가 쓰는 모델: POSTECH GenAI · ${st.gen_model}`) : null),
       h("label", { class: "row", style: "gap:6px;align-items:center" }, respond,
         h("span", {}, `누가 ${handle}로 부르면 내 에이전트가 자동으로 답하기 (꺼 두면 알림만)`)),
       h("div", { class: "row", style: "gap:6px;align-items:center;margin:8px 0" }, h("span", {}, "하루 자동 실행 상한"), cap,
