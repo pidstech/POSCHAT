@@ -395,9 +395,10 @@ class UiSmokeTests(unittest.TestCase):
                     try:
                         if width < 700:
                             page.evaluate("setCollapsed(false)")
-                        page.click("#btn-plugins")
+                        self.assertEqual(page.locator("#btn-plugins").count(), 0)   # 2.9.9: 사이드바에서 빠지고 연결·도구 창의 탭으로
+                        page.click("#btn-mcp")
+                        page.click(".hub-tab:has-text('플러그인')")
                         page.wait_for_selector(".plugin-card")
-                        self.assertEqual(page.inner_text("#chat-title"), "플러그인")
                         cards = page.locator(".plugin-card")
                         self.assertEqual(cards.first.locator("h3").inner_text(), "Productivity")
                         # 검색: 스킬 설명으로도 찾는다
@@ -424,16 +425,16 @@ class UiSmokeTests(unittest.TestCase):
                         page.wait_for_selector("[role=switch][aria-checked=true]")
                         page.click(".po-tab:has-text('설치됨')")
                         page.click(".plugin-card button:has-text('스킬 보기')")
-                        dialog = page.wait_for_selector("[role=dialog]")
+                        page.wait_for_function("document.querySelectorAll('[role=dialog]').length === 2")   # 연결·도구 창 위에 뜬다
+                        dialog = page.locator("[role=dialog]").last
                         self.assertIn("/productivity:start", dialog.inner_text())
                         self.assertIn("slack", dialog.inner_text())  # 외부 도구 안내
                         self.shot(page, "plugin-detail")
                         page.click("button[aria-label='/productivity:start 대화에서 쓰기']")
-                        page.wait_for_selector("#tool-view", state="hidden")
+                        page.wait_for_selector(".modal", state="detached")
                         self.assertEqual(page.input_value("#input"), "/productivity:start ")
                         # 다른 저장소 탭은 홈페이지만 보인다
-                        page.evaluate("document.querySelector('#btn-expand').hidden || document.querySelector('#btn-expand').click()")  # 1.19: 도구 화면은 사이드바를 접지 않는다
-                        page.click("#btn-plugins")
+                        page.evaluate("showHub('plugins')")
                         page.click(".po-tab:has-text('다른 저장소')")
                         self.assertIn("홈페이지", page.locator(".plugin-card").first.inner_text())
                         self.assertEqual(errors, [])
@@ -460,11 +461,10 @@ class UiSmokeTests(unittest.TestCase):
         with patch.object(browser_api, "android_factory", factory), sync_playwright() as p:
             browser, page, errors = self.open(p)
             try:
-                button = page.wait_for_selector("#btn-browser:not([hidden])")
-                self.assertEqual(button.get_attribute("aria-pressed"), "false")
-                page.click("#btn-browser")
+                self.assertEqual(page.locator("#btn-browser").count(), 0)   # 2.9.9: 사이드바에서 뺐다(화면 자체는 남는다)
+                page.wait_for_function("BR.available")
+                page.evaluate("browserToggle()")
                 page.wait_for_selector("#browser-bar:not([hidden])")
-                self.assertEqual(page.get_attribute("#btn-browser", "aria-pressed"), "true")
                 self.assertTrue(page.is_visible("#composer-wrap"))  # 채팅은 그대로 옆에 남는다
                 page.fill("#browser-address", "arxiv.org/abs/1706.03762")
                 page.press("#browser-address", "Enter")

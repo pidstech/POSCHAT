@@ -200,10 +200,11 @@ function browserEvent(ev) {
 async function browserInit() {
   const st = await api().browser_state();
   BR.available = !!st.available;
-  $("#btn-browser").hidden = !BR.available;
+  if ($("#btn-browser")) $("#btn-browser").hidden = !BR.available;
   browserEvent(st);
 }
 
-$("#btn-browser").addEventListener("click", browserToggle);
+// 2.9.9: 사이드바의 '브라우저' 칸은 뺐다(사용자 요청). 에이전트·링크가 여는 브라우저 화면은 그대로 쓴다
+$("#btn-browser")?.addEventListener("click", browserToggle);
 if (window.pywebview && window.pywebview.api) browserInit();
 else window.addEventListener("pywebviewready", browserInit, { once: true });

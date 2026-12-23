@@ -203,6 +203,13 @@ function labParamRows(params) {
   };
   for (const [k, v] of Object.entries(params || {})) add(k, v);
   const wrap = h("div", {}, box, h("button", { class: "btn small", onclick: () => add() }, "+ 파라미터"));
+  // 2.9.9: 스크립트의 argparse 인자로 채운다(이미 있는 이름은 그대로)
+  wrap.merge = (found) => {
+    const have = new Set([...box.querySelectorAll(".lab-param")].map((r) => r.querySelector("input").value.trim()).filter(Boolean));
+    let n = 0;
+    for (const [k, v] of Object.entries(found || {})) if (!have.has(k)) { add(k, v === "" ? "" : String(v)); n++; }
+    return n;
+  };
   wrap.read = () => {
     const out = {};
     for (const row of box.querySelectorAll(".lab-param")) {
@@ -220,13 +227,31 @@ function labSettingsForm(base) {
   const s = { kind: "python", command: "", script: "", params: {}, outputs: [], timeout: 600, ...(base || {}) };
   const kind = h("select", { "aria-label": "실행 방식" }, ...Object.entries(LAB_KIND).map(([k, v]) => h("option", { value: k, selected: s.kind === k }, v)));
   const command = h("input", { type: "text", class: "code-input", value: s.command, placeholder: "예: python sim.py --bits {bits}", "aria-label": "명령 틀" });
-  const script = h("input", { type: "text", class: "code-input", value: s.script, placeholder: "작업 폴더 안 경로(예: train.py, analysis.ipynb)", "aria-label": "스크립트·노트북 경로" });
+  const script = h("input", { type: "text", class: "code-input", value: s.script, placeholder: "작업 폴더 안 경로(예: train.py, analysis.ipynb)",
+    "aria-label": "스크립트·노트북 경로", list: "lab-script-list", autocomplete: "off" });
+  // 2.9.9: 작업 폴더의 .py·.ipynb를 고를 수 있게, 고르면 실행 방식과 파라미터(argparse 기본값)를 채운다
+  const scriptList = h("datalist", { id: "lab-script-list" });
+  const scriptHint = h("small", { class: "muted lab-script-hint" });
+  let scripts = [];
+  labCall(api().lab_scripts()).then((r) => {
+    scripts = (r && r.files) || [];
+    scriptList.replaceChildren(...scripts.map((f) => h("option", { value: f.rel }, f.kind === "notebook" ? "노트북" : "Python")));
+    if (!s.script && !s.command && scripts.length) scriptHint.textContent = `작업 폴더에서 실행할 파일 ${scripts.length}개를 찾았습니다. 칸을 눌러 고르세요.`;
+  });
+  const pickScript = () => {
+    const f = scripts.find((x) => x.rel === script.value.trim());
+    if (!f) return;
+    if (kind.value !== f.kind) { kind.value = f.kind; sync(); }
+    const n = f.kind === "python" ? params.merge(f.params) : 0;
+    scriptHint.textContent = n ? `${f.rel}의 인자 ${n}개를 파라미터로 채웠습니다(기본값). 바꿀 값만 고치세요.` : "";
+  };
+  script.addEventListener("change", pickScript);
   const outputs = h("input", { type: "text", class: "code-input", value: (s.outputs || []).join(", "), placeholder: "예: out/*.csv, results/*.json", "aria-label": "결과 파일 패턴" });
   const timeout = h("input", { type: "number", class: "code-input", value: s.timeout, min: 10, max: 3600, "aria-label": "제한 시간(초)" });
   const params = labParamRows(s.params);
   const cmdField = h("div", { class: "field" }, h("label", {}, "명령 틀"), command,
     h("small", {}, "{이름}에 파라미터 값이 들어갑니다(따옴표로 감쌈). 파라미터는 환경 변수 POSCHAT_PARAM_<이름>으로도 넘깁니다."));
-  const scriptField = h("div", { class: "field" }, h("label", {}, "파일"), script,
+  const scriptField = h("div", { class: "field" }, h("label", {}, "파일"), script, scriptList, scriptHint,
     h("small", {}, "Python 스크립트는 파라미터를 --이름 값으로 넘깁니다. 노트북은 nbconvert로 실행하고, 파라미터는 환경 변수로만 넘깁니다(실행한 노트북 사본을 Lab에 남김)."));
   const sync = () => { cmdField.hidden = kind.value !== "command"; scriptField.hidden = kind.value === "command"; };
   kind.addEventListener("change", sync);

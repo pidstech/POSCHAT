@@ -542,6 +542,41 @@ class RoomFlowTests(unittest.TestCase):
         self.assertEqual([m["content"] for m in msgs if m["role"] == "user"], ["첫 요청"])
         self.assertEqual(len([m for m in msgs if m["role"] == "assistant"]), 1)
 
+    def test_people_chat_does_not_run_agents(self):
+        """2.9.9: '일반 메시지'를 켜고 보내면 사람끼리의 대화 — 누구의 에이전트도 답하지 않고, 에이전트에게는 요청이 아닌 맥락으로만."""
+        import main
+        import storage
+        from agent import Agent
+        rid, host_thread, member_thread, hub = self.make_room()
+        hub.sync()
+        tasks = []
+        with patch.object(main.Agent, "run", lambda self_, h, task, *a, **k: tasks.append(task) or "x"), \
+                patch.object(self.bridge, "_api_key", return_value=""):    # 일반 메시지는 키가 없어도 보낸다
+            r = self.bridge.room_post(host_thread, "회의는 3시에 할까요?", [], True)
+            self.assertTrue(r["ok"], r)
+            time.sleep(0.5)
+        self.assertEqual(tasks, [])
+        self.assertTrue(r["message"]["room_chat"])
+        self.assertEqual(hub._load()["pending"], {})
+        # 받는 쪽(b)에도 일반 메시지로, b의 에이전트도 돌지 않는다
+        self.as_("b@example.com")
+        pushed = []
+        real_push = self.bridge._push
+        with patch.object(self.bridge, "_push", lambda ev: (pushed.append(ev), real_push(ev))):
+            self.assertEqual(self.sync_counting(hub), [])
+        chats = [e for e in pushed if e.get("type") == "room_chat"]   # 받는 사람 화면에 알림
+        self.assertEqual(len(chats), 1, pushed)
+        self.assertEqual((chats[0]["from"], chats[0]["text"]), ("a@example.com", "회의는 3시에 할까요?"))
+        got = [m for m in storage.load_thread(member_thread)["messages"] if m.get("content") == "회의는 3시에 할까요?"]
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0]["room_chat"])
+        self.assertEqual(got[0]["room_from"], "a@example.com")
+        # 에이전트에게는 '참가자끼리 나눈 대화'로 보인다(요청이 아님)
+        agent = Agent(api_key="k", workspace="", agent_mode=False, max_steps=1, history_messages=20, on_status=print,
+                      on_tool=print, confirm=lambda *a: False, cancelled=lambda: False)
+        prompt = agent._format_history(storage.load_thread(member_thread)["messages"])
+        self.assertIn("(참가자끼리 나눈 대화, 에이전트에게 한 요청 아님) a@example.com: 회의는 3시에 할까요?", prompt)
+
     def test_inflight_messages_survive_app_restart(self):
         rid, host_thread, _, hub = self.make_room()
         hub.sync()

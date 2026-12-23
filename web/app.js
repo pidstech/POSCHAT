@@ -420,7 +420,9 @@ function renderThreadModel() {
   $("#topbar").classList.toggle("in-room", !!room);
   $("#topbar").classList.toggle("room-member", !!room && room.role !== "host");
   document.body.classList.toggle("in-room", !!room);
-  $("#input").placeholder = room ? (room.closed ? "닫힌 공용 작업 공간입니다" : "공용 작업 공간에 메시지 보내기")
+  const roomChat = !!room && !!$("#room-chat-toggle")?.checked;
+  $("#input").placeholder = room ? (room.closed ? "닫힌 공용 작업 공간입니다"
+    : roomChat ? "참가자에게 일반 메시지 보내기 (에이전트는 답하지 않습니다)" : "공용 작업 공간에 메시지 보내기 (내 에이전트가 답합니다)")
     : "무엇이든 물어보세요";
   if (window.roomFocus) roomFocus();
   picker.hidden = !S.thread || mode === "a1";
@@ -584,8 +586,9 @@ function messageNode(msg) {
   const fromOther = msg.room_from && !(S.member && S.member.email === msg.room_from);
   if (msg.role === "user") {
     const files = msg.attachments && msg.attachments.length ? attachmentList(msg.attachments) : null;
-    return h("div", { class: "msg user" + (files ? " has-files" : "") + (fromOther ? " from-other" : "") },
-      fromOther ? h("div", { class: "room-from" }, msg.room_from) : null,
+    return h("div", { class: "msg user" + (files ? " has-files" : "") + (fromOther ? " from-other" : "") + (msg.room_chat ? " room-chat" : "") },
+      fromOther || msg.room_chat ? h("div", { class: "room-from" }, fromOther ? msg.room_from : "나",
+        msg.room_chat ? h("span", { class: "room-chat-tag" }, " · 일반 메시지") : null) : null,
       files,
       msg.content ? h("div", { class: "bubble" }, msg.content) : null);
   }
@@ -1022,7 +1025,7 @@ async function send() {
     if (ready.length) toast(`파일 ${ready.length}개를 암호화해 보내는 중...`);
     let r;
     try {
-      r = await api().room_post(sentId, text, ready.map((a) => a.id));
+      r = await api().room_post(sentId, text, ready.map((a) => a.id), !!$("#room-chat-toggle")?.checked);
     } catch (e) {
       r = { ok: false, error: "보내지 못했습니다. 연결을 확인하세요" };
     } finally {
@@ -2170,13 +2173,6 @@ Claude Sonnet 5.5 기준으로 1크레딧은 입력 약 250토큰, 출력 약 75
 - **단가·손익분기**: 경량·프런티어 단가를 넣으면 요청마다 손익분기(경량 단가 ÷ 프런티어 단가가 이 값보다 작아야 경량이 쌈)를 계산해, 프런티어 직접이 더 싼 요청은 프런티어로 보냅니다. **프롬프트 캐싱**을 켜면 같은 앞부분의 입력 비용을 줄입니다.
 - **개발자 모드**(설정): 답변 아래 표시에 호출마다의 실제 토큰·캐시·손익분기·원본 JSON이, 사용량·진단에 개발자 데이터가 보입니다.
 - 안드로이드에서는 로컬 AI를 쓸 수 없습니다(자동 선택을 켜도 Cloud 모델만 고릅니다).`],
-  ["브라우저 에이전트 (1.16)", `
-**브라우저**를 열어 둔 채 에이전트 모드에서 "이 사이트에서 ○○를 찾아 줘"처럼 맡기면, 에이전트가 페이지를 살펴보고(요소 목록) 누르기·입력·고르기·스크롤·기다리기·읽기·캡처를 직접 합니다.
-
-- 읽기와 같은 사이트 안 링크 이동은 바로 합니다. 사이트마다 **처음 누르기·입력할 때**, 에이전트가 **주소를 만들어 열 때**, **처음 가는 사이트**와 **로컬·사설 네트워크**로 갈 때는 승인을 받습니다(자동 허용 설정으로 건너뛰지 않음).
-- **제출·삭제·전송·업로드·결제·계정·로그인·비밀번호·다운로드·병합·리뷰 제출·권한 허용**과 **확인·동의·저장** 버튼은 설정과 관계없이 언제나 묻습니다. 파일 올리기는 하지 않습니다.
-- 브라우저 막대에 지금 하는 동작·횟수·시간이 보이고 **일시정지·계속·멈춤**을 누를 수 있습니다. 한 번에 40번·10분까지.
-- 비밀번호 칸의 값은 기록에 남기지 않습니다. 로그인·결제가 필요한 일은 직접 하세요.`],
   ["코드: 편집기·터미널·SSH 서버 (1.15·1.18)", `
 작업 폴더를 고른 뒤 왼쪽 위 **코드**를 누르면 채팅 자리 전체에 파일 트리와 편집기가 열립니다(1.17.2부터 채팅과 나누어 띄우지 않음). 왼쪽 패널은 **파일·Git·변경 검토** 탭, 아래 패널은 **터미널**입니다(1.18). 아래 패널 위 막대로 높이를 바꿉니다. 사이드바의 대화·새 채팅·다른 화면이나 오른쪽 위 ×로 돌아가고, 다시 **코드**를 누르면 열린 탭·저장하지 않은 내용이 그대로 있습니다.
 
@@ -2200,16 +2196,6 @@ Claude Sonnet 5.5 기준으로 1크레딧은 입력 약 250토큰, 출력 약 75
 - 에이전트 모드에서는 에이전트가 열린 논문을 \`paper_read\`로 필요한 쪽만 읽고 (p. N)으로 근거를 밝힙니다.
 
 PDF 안의 스크립트·링크·양식은 실행하지 않고, 논문 글은 '외부 데이터'로 표시되어 그 안의 지시를 따르지 않습니다.`],
-  ["브라우저: 채팅 옆 웹페이지 (1.13)", `
-왼쪽 위 **브라우저**를 누르면 앱 창이 나뉘어 오른쪽에 웹페이지가 열립니다. 가운데 막대를 끌어 너비를 바꿉니다.
-
-- 채팅 위 막대에서 주소나 검색어를 넣고 Enter. 뒤로·앞으로·새로 고침.
-- 웹페이지 바로 위 막대에 페이지 제목과 **기본 브라우저로 열기**(다운로드·로그인이 필요한 사이트), **닫기**가 있습니다.
-- **이 페이지에 대해 묻기**: 페이지 글을 채팅에 첨부합니다. **선택한 부분 묻기**: 드래그한 글만 첨부합니다. 질문을 고쳐 보내세요.
-- **연구 라이브러리에 저장**: arXiv·DOI 논문 페이지를 라이브러리에 더합니다(연구 라이브러리를 켜 두어야 합니다).
-- 에이전트 모드에서는 에이전트가 열린 페이지를 읽고, 주소를 열기 전에는 승인을 받습니다.
-
-웹페이지는 POSCHAT의 파일·실행·MCP·API 키에 접근할 수 없고, 페이지 내용은 '외부 데이터'로 표시되어 그 안의 지시를 따르지 않습니다.`],
   ["PO노트: 강의 녹음·필기 노트", `
 왼쪽 위 **PO노트**에서 강의마다 노트를 만듭니다.
 
@@ -2264,7 +2250,7 @@ PDF 안의 스크립트·링크·양식은 실행하지 않고, 논문 글은 '�
 왼쪽 아래 **연결·도구**에서 외부 서비스와 확장 기능을 관리합니다. 모두 **기본으로 꺼져 있고**, 켠 것만 에이전트가 씁니다.
 **연구 라이브러리**와 **에이전트 자동화**는 PO노트처럼 왼쪽 사이드바 위쪽에서 바로 여는 화면입니다(1.11).
 
-**플러그인**(1.12, 사이드바): Anthropic의 Knowledge Work Plugins(직무별 스킬 묶음)를 둘러보고 설치합니다. 설치한 스킬은 에이전트가 알아서 쓰고, 입력창에 \`/플러그인:스킬\`(예: \`/productivity:start\`)로 직접 부를 수 있습니다. 원래 플러그인이 쓰는 외부 도구(Slack 등)는 연결하지 않으니, 자료는 첨부하거나 POSCHAT 커넥터로 쓰세요.
+**플러그인**(1.12, 2.9.9부터 연결·도구 창의 탭): Anthropic의 Knowledge Work Plugins(직무별 스킬 묶음)를 둘러보고 설치합니다. 설치한 스킬은 에이전트가 알아서 쓰고, 입력창에 \`/플러그인:스킬\`(예: \`/productivity:start\`)로 직접 부를 수 있습니다. 원래 플러그인이 쓰는 외부 도구(Slack 등)는 연결하지 않으니, 자료는 첨부하거나 POSCHAT 커넥터로 쓰세요.
 
 - **커넥터**: GitHub(저장소·코드 검색·이슈·PR·리뷰·Actions 실패 분석), Google Drive·Docs·Sheets·Slides·Gmail·Calendar(서비스마다 따로 로그인), Zotero. 상태(연결됨·인증 필요·연결 오류·비활성화·사용 권한 부족)를 보고, 로그인·재인증·연결 해제·권한 확인·도구별 승인 정책을 바꿉니다. 토큰은 OS 보안 저장소에 둡니다.
 - **연구 라이브러리**(사이드바): 논문 저장·태그·BibTeX, 작업 폴더 PDF·문서 인덱싱과 쪽·섹션이 붙은 원문 검색, 벡터 검색 설정.
@@ -2557,6 +2543,7 @@ function bindUI() {
     S.threads = await api().list_threads();
     renderSidebar();
   });
+  $("#room-chat-toggle")?.addEventListener("change", () => { renderThreadModel(); $("#input").focus(); });   // 2.9.9
   $("#desktop-toggle").addEventListener("change", (e) => {
     if (e.target.checked) toast("컴퓨터 조작을 켰습니다. 보내면 POSCHAT 창이 최소화되고 AI가 파란 AI 커서로 묻지 않고 조작합니다(내 마우스 커서는 그대로). 멈추기: Ctrl+Alt+Esc");
   });

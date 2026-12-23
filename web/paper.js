@@ -13,7 +13,8 @@ const PAPER_ZOOMS = [0.6, 0.8, 1, 1.2, 1.5, 1.8, 2.2, 3];
 function paperLib() {
   if (!PAPER.lib) {
     PAPER.lib = import("./vendor/pdfjs/pdf.min.js").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL("vendor/pdfjs/pdf.worker.min.js", location.href).href;
+      // 2.9.9: 작업자도 빠진 기능을 채운 뒤 연다(pdf-worker.js → pdf-shims.js → PDF.js 작업자)
+      lib.GlobalWorkerOptions.workerSrc = new URL("pdf-worker.js", location.href).href;
       return lib;
     }).catch((e) => {
       PAPER.lib = null;
@@ -112,11 +113,13 @@ async function paperShow() {
 }
 
 function paperLeave() {
-  if (!PAPER.open) return;
+  if (!PAPER.open && !$("#app").classList.contains("paper-open")) return;
   PAPER.open = false;
-  paperSetCapture(false);
-  $("#paper-pane").hidden = true;
-  $("#paper-resizer").hidden = true;
+  try { paperSetCapture(false); } catch (e) { /* 2.9.9: 무엇이 실패해도 화면은 닫는다 */ }
+  PAPER.loadToken++;                 // 여는 중이던 PDF는 버린다
+  const pane = $("#paper-pane");
+  if (pane) pane.hidden = true;
+  if ($("#paper-resizer")) $("#paper-resizer").hidden = true;
   $("#app").classList.remove("paper-open");
   $("#btn-paper")?.classList.remove("active");
   $("#btn-paper")?.setAttribute("aria-pressed", "false");
@@ -255,6 +258,8 @@ async function paperLoad(doc) {
     await paperRenderReader();
   } catch (e) {
     toast(e.message || String(e));
+    // 2.9.9: 열다 실패하면 닫기 버튼이 있는 첫 화면으로 돌아간다(읽던 것이 없으면)
+    if (token === PAPER.loadToken && PAPER.open && !(PAPER.doc && PAPER.pdf)) { PAPER.doc = null; paperRenderHome(); }
   } finally {
     if (token === PAPER.loadToken) paperStatus("");
   }

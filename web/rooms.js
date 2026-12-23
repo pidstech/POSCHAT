@@ -182,6 +182,15 @@ async function roomThreadChanged(id) {
       roomThreadChanged(ev.thread_id);
       return;
     }
+    if (ev && ev.type === "room_chat") {   // 2.9.9 다른 참가자의 일반 메시지: 보고 있지 않으면 알린다
+      if (ev.thread_id !== S.currentId || document.hidden) {
+        const text = `${ev.from} (${ev.title}): ${ev.text}`;
+        if (window.mailNotify) mailNotify(text, false, () => openThread(ev.thread_id));
+        else toast(text);
+      }
+      refreshThreads();
+      return;
+    }
     if (ev && ev.type === "room_invited") {
       toast(`${ev.host}님이 공용 작업 공간 '${ev.title}'에 초대했습니다`);
       refreshThreads();

@@ -24,7 +24,9 @@ PDF.js files are copied unchanged from the `pdfjs-dist@6.4.299` npm package
 (`legacy/build/`, `cmaps/`, `standard_fonts/`, `wasm/`; the QuickJS files used only by the
 PDF scripting sandbox are left out because the app never runs PDF scripts); the two ES module
 builds are renamed from `.mjs` to `.js` so every platform's local file server
-serves them as JavaScript. Source maps are not included.
+serves them as JavaScript. Source maps are not included. Since 2.9.9 the worker is started
+through our own `web/pdf-worker.js`, which first loads `web/pdf-shims.js` (fills in browser features
+such as `Promise.try` that older web views lack) and then the unchanged worker.
 
 xterm.js files (1.18, Code terminal) are copied unchanged from the `@xterm/xterm@6.0.0` (`lib/xterm.js`, `css/xterm.css`)
 and `@xterm/addon-fit@0.11.0` (`lib/addon-fit.js`) npm packages; source maps are not included.

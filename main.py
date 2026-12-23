@@ -762,9 +762,13 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         hub = self._rooms()
         return self._room_call(lambda: (hub.action(str(room_id), str(action), str(email or "")), {"rooms": hub.status()})[1])
 
-    def room_post(self, thread_id, text, attachment_ids=None):
-        # 2.9.5: 내 메시지는 내 에이전트가 내 API 키로 답한다 — 키가 없으면 보내기 전에 알린다
+    def room_post(self, thread_id, text, attachment_ids=None, chat=False):
+        """2.9.9: chat=True면 사람끼리 나누는 일반 메시지(에이전트가 답하지 않는다, 키 필요 없음)."""
         thread = storage.load_thread(thread_id) or {}
+        if chat:
+            hub = self._rooms()
+            return self._room_call(lambda: {"message": hub.post(thread_id, text, attachment_ids or [], chat=True)})
+        # 2.9.5: 내 메시지는 내 에이전트가 내 API 키로 답한다 — 키가 없으면 보내기 전에 알린다
         if not self._key_for(thread.get("model")) and self._api_needed(self._config, thread.get("model")):
             return {"ok": False, "need_key": True, "error": "공용 작업 공간에서는 내 메시지에 내 에이전트(내 API 키)가 답합니다. "
                                                             + self._missing_key_error()}
