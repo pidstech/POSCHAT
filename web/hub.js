@@ -935,7 +935,7 @@ function adaptiveDiagnostics(ad) {
   const a = ad.summary || {};
   const lat = (x) => (x ? `${ms(x.avg)} / p95 ${ms(x.p95)}` : "-");
   const succ = (x) => (x && x.checked ? `${pct(x.rate)} (${x.ok}/${x.checked})` : "-");
-  return h("section", { class: "hub-group" }, h("h3", {}, "Adaptive AI (자동 모델 선택, 1.17)"),
+  return h("section", { class: "hub-group" }, h("h3", {}, "Adaptive AI (PO 모드, 1.17)"),
     h("small", { class: "muted block" }, ad.enabled ? `켜짐 · 정책 ${ad.policy}` : "꺼짐 — 설정 → AI 실행 정책에서 켤 수 있습니다. 아래는 켰던 동안의 기록입니다."),
     a.requests ? h("div", { class: "stat-grid" },
       h("div", { class: "stat" }, h("b", {}, num(a.requests)), h("span", {}, "자동으로 고른 요청")),

@@ -689,7 +689,7 @@ def handle_command(session, text):
                 mark = "*" if model_id == current else " "
                 p.note(f" {mark} {model_id}" + (f"  ({label})" if label and label != model_id else ""), "0")
             if __import__("adaptive_engine").active(session._config):
-                p.note("   auto  (자동 선택)", "0")
+                p.note("   auto  (PO 모드)", "0")
             p.note("/model <ID>로 바꿉니다.")
     elif cmd == "mode":
         if rest:

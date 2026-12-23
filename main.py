@@ -322,6 +322,13 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             self._config.pop("plms_enabled", None)
             self._config["migrated_2_1"] = True
             changed = True
+        if not self._config.get("migrated_2_9_12"):
+            # 2.9.12: 사용자 결정 — POSTECH 목록에서 GPT-4·5를 모두 뺀다. 'Responses(a1)' 방식은 GPT-5.x·4.1만 받으므로
+            # 그 방식을 쓰던 설정을 한 번 OpenAI 호환(같은 POSTECH 키, Sonnet·Opus·GPT-6·Gemini 3.8)으로 옮긴다.
+            if self._config.get("api_mode") == "responses":
+                self._config["api_mode"] = api.DEFAULT_MODE
+            self._config["migrated_2_9_12"] = True
+            changed = True
         if changed:
             storage.save_config(self._config)
 
@@ -878,7 +885,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             return {"ok": False, "need_key": True, "error": "공용 작업 공간에서는 내 메시지에 내 에이전트(내 API 키)가 답합니다. "
                                                             + self._missing_key_error()}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
-            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
+            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 'PO 모드' 또는 로컬 모델로 바꾸세요."}
         hub = self._rooms()
         return self._room_call(lambda: {"message": hub.post(thread_id, text, attachment_ids or [])})
 
@@ -1022,7 +1029,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             if not api_key and self._api_needed(self._config, thread.get("model")):
                 return {"ok": False, "error": "API 키가 없습니다(설정에서 넣으세요)."}
             if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
-                return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 '자동'이나 로컬 모델로)."}
+                return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 'PO 모드'나 로컬 모델로)."}
         workspace = str(storage.session_dir(thread_id))
         with self._lock:
             if thread_id in self._chat_runs:
@@ -1053,8 +1060,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         compatible_url = api.endpoint_url(settings.get("chat_completions_url",
                                                        self._config.get("chat_completions_url", "")),
                                           api.CHAT_COMPLETIONS_PATH)
-        if mode == "responses" and not self._valid_https_url(url):
-            return {"ok": False, "error": "Responses API를 선택했다면 올바른 HTTPS 주소를 입력해야 합니다."}
+        if mode == "responses":   # 2.9.12: GPT-5.x·4.1만 받는 방식이라 뺐다(사용자 결정)
+            return {"ok": False, "error": "POSTECH GenAI 'Responses(GPT-5 계열)' 방식은 2.9.12에서 뺐습니다. 'OpenAI 호환 API'를 고르세요."}
         if mode == "chat_completions" and compatible_url and not self._valid_https_url(compatible_url):
             return {"ok": False, "error": "OpenAI 호환 API를 선택했다면 올바른 HTTPS Chat Completions 주소를 입력해야 합니다."}
         with self._lock:
@@ -2135,7 +2142,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         if not key and (not routed or self._api_needed(self._config, model)):
             return {"ok": False, "error": self._missing_key_error()}
         if adaptive_engine.local_only(self._config) and not routed:
-            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델로 노트를 만들지 않습니다. 모델을 '자동' 또는 로컬 모델로 고르세요."}
+            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델로 노트를 만들지 않습니다. 모델을 'PO 모드' 또는 로컬 모델로 고르세요."}
         if self._po_generating:
             return {"ok": False, "error": "다른 노트를 만들고 있습니다. 끝난 뒤 다시 시도하세요."}
         try:
@@ -2246,7 +2253,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             return {"ok": False, "error": "다른 회원이 보낸 요청은 ChatGPT 요금제로 처리할 수 없습니다(OpenAI 약관). "
                                           "입력란의 대화 모델을 ChatGPT가 아닌 모델로 바꾼 뒤 다시 보내세요."}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread_model):
-            return {"ok": False, "error": "Local Only 정책이라 이 대화의 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
+            return {"ok": False, "error": "Local Only 정책이라 이 대화의 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 'PO 모드' 또는 로컬 모델로 바꾸세요."}
         desktop = bool(desktop) and command is None
         if desktop:
             refusal = self._desktop_refusal(thread_model)
@@ -2551,9 +2558,13 @@ def selftest():
              f"skills: {len(discover_skills(config.get('workspace', '')))}"]
     try:
         import docx, olefile, openpyxl, pptx, pypdf  # noqa: F401,E401  문서 라이브러리가 함께 묶였는지
+        # 2.9.12: 스캔 PDF 판독(pdf_ocr)의 PDFium까지 — 2.9.11 설치본에 libpdfium이 빠져 '그림으로 바꾸는 부품이 없다'가 났다.
+        # 빌드 작업이 'documents: OK'를 확인하므로 여기서 실제로 한 쪽을 그림으로 바꿔 본다.
+        import pdf_ocr
+        lines.append(f"pdf-render: {pdf_ocr.selfcheck()}")
         lines.append("documents: OK")
-    except ImportError as e:
-        lines.append(f"documents: FAIL {e}")
+    except Exception as e:   # noqa: BLE001
+        lines.append(f"documents: FAIL {type(e).__name__}: {e}")
     lines.append(f"attachments: {attachments.selfcheck()}")
     # 1.15 POSCHAT Code: 편집기 묶음과 코드 모듈이 함께 묶였는지
     import code_diff

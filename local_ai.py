@@ -61,7 +61,7 @@ class LocalRequest:
     json_format: bool = False                   # 구조화 출력(지원하는 모델만)
     schema: dict = None                         # 2.7: JSON 스키마로 출력 형식을 묶는다(json_format보다 앞섬)
     temperature: float = None                   # None이면 모델 기본값
-    think: bool = None                          # 생각(thinking) 모델의 생각 단계. False면 끈다(판정처럼 빨라야 할 때)
+    think: object = None                        # 생각(thinking) 단계. False면 끈다, "low"·"medium"·"high"는 gpt-oss 같은 모델
     keep_alive: str = ""                        # 모델을 메모리에 남겨 둘 시간(예: "30m"). 비우면 실행기 기본값
     tools: list = None                          # 2.8: Ollama 도구 정의(local_tools). 주면 format(JSON) 대신 도구 호출로 고르게 한다
 
@@ -436,8 +436,8 @@ class OllamaProvider(LocalModelProvider):
             body["format"] = request.schema
         elif request.json_format:
             body["format"] = "json"
-        if request.think is not None:
-            body["think"] = bool(request.think)
+        if request.think is not None:   # 2.9.12: gpt-oss처럼 단계로 정하는 모델은 "low"·"medium"·"high"
+            body["think"] = request.think if request.think in ("low", "medium", "high") else bool(request.think)
         if request.keep_alive:
             body["keep_alive"] = str(request.keep_alive)
         started = time.monotonic()

@@ -449,6 +449,7 @@ class RoomHub:
             return False
         kind = m.get("kind")
         sender = str(m.get("from") or "")
+        notice = kind == "user" and bool(body.get("notice")) and not body.get("files")    # 2.9.12 참가자의 알림
         thread = storage.load_thread(tid)
         if thread is None:              # 이 기기에서 방 대화를 지웠다: 다음 동기화에서 다시 만들고 기록을 받아 온다
             self._ticks = 0
@@ -468,7 +469,9 @@ class RoomHub:
             if any(x.get("room_msg") == m["id"] for x in thread["messages"]):
                 return False
             text = _clip(body.get("text")) + ("\n" + "\n".join(notes) if notes else "")
-            if kind == "user":
+            if notice:                 # 2.9.12 참가자의 알림(서버가 system을 호스트에게만 허락해 일반 메시지로 온다)
+                msg = storage.make_message("room", _clip(body.get("text"), 1000), room_from=sender, room_msg=m["id"])
+            elif kind == "user":
                 if body.get("chat"):       # 2.9.9 사람끼리 나눈 일반 메시지
                     extra["room_chat"] = True
                 msg = storage.make_message("user", text.strip(), room_from=sender, room_msg=m["id"], **extra)
@@ -485,13 +488,13 @@ class RoomHub:
             thread["messages"].append(msg)
             storage.save_thread(thread)
         # 2.9.9: 다른 사람이 새로 보낸 일반 메시지는 화면에 알린다(지난 기록을 받아 올 때는 알리지 않는다)
-        if queue and kind == "user" and body.get("chat") and sender != self._me():
+        if queue and kind == "user" and body.get("chat") and not notice and sender != self._me():
             self.b._push({"type": "room_chat", "thread_id": tid, "from": sender,
                           "title": (self.rooms.get(m["room"]) or {}).get("title") or "공용 작업 공간",
                           "text": _clip(body.get("text"), 120)})
         # 2.9.5: 다른 사람의 메시지는 그 사람의 에이전트가 답한다(여기서는 기록만). 내 메시지는 보낸 기기(post)가 맡는다
         # 2.9.11: 단, 내가 이 공간에서 켜 둔 @자동 응답·자동화에 걸리면 내 에이전트가(내 크레딧으로) 움직인다
-        if queue and sender and sender != self._me() and kind in ("user", "agent"):
+        if queue and sender and sender != self._me() and kind in ("user", "agent") and not notice:
             try:
                 self._auto_message(m["room"], tid, kind, sender, body, msg)
             except Exception:       # 자동화 문제로 동기화를 멈추지 않는다
@@ -940,11 +943,16 @@ class RoomHub:
         threading.Thread(target=self.run_pending, daemon=True).start()
 
     def _post_notice(self, rid, text):
+        """모든 참가자에게 보이는 알림. 서버는 system 알림을 호스트에게만 허락하므로(2.9.7 보안), 호스트가 아니면
+        일반 메시지에 notice 표시를 달아 보낸다(2.9.12: 그 전에는 참가자의 알림이 서버에서 거절돼 조용히 사라졌다).
+        받는 쪽(2.9.12+)은 알림 줄로 보이고 자동화·알림 팝업에 넣지 않는다. chat은 2.9.11 이하가 에이전트를 돌리지 않게."""
         import account
         import e2e
         try:
-            body = e2e.room_seal({"text": _clip(text, 1000)}, self.keys[rid], rid)
-            return account.room_call(rid, "post", {"kind": "system", "body": body}).get("id")
+            host = (self.rooms.get(rid) or {}).get("role") == "host"
+            body = e2e.room_seal({"text": _clip(text, 1000), **({} if host else {"chat": True, "notice": True})},
+                                 self.keys[rid], rid)
+            return account.room_call(rid, "post", {"kind": "system" if host else "user", "body": body}).get("id")
         except Exception:
             return None
 

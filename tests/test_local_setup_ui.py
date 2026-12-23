@@ -90,7 +90,12 @@ class LocalSetupUiTests(unittest.TestCase):
                 self.assertTrue(rec.locator("input").is_checked())
                 self.assertIn("느릴 수 있음", dlg.locator(".setup-card[data-model='qwen3.5:27b']").inner_text())
                 # 2.7 Mamba 계열: 묶음 제목 아래, 추천되지 않음, 이미지 X·라이선스 표시
-                self.assertIn("Mamba 계열", dlg.locator(".setup-group").inner_text())
+                self.assertEqual(dlg.locator(".setup-group:has-text('Mamba 계열')").count(), 1)
+                # 2.9.12 코딩 전용 묶음: RAM 32GB·CPU → Qwen3 Coder 30B(MoE)에 '코딩 추천'
+                self.assertEqual(dlg.locator(".setup-group:has-text('코딩 전용')").count(), 1)
+                self.assertIn("코딩 추천", dlg.locator(".setup-card[data-model='qwen3-coder:30b']").inner_text())
+                self.assertEqual(dlg.locator(".setup-card[data-model^='qwen2.5-coder'], .setup-card[data-model='gpt-oss:20b'], "
+                                             ".setup-card[data-model='devstral-small-2:24b']").count(), 4)
                 nemo = dlg.locator(".setup-card[data-model='nemotron-3-nano:30b']").inner_text()
                 self.assertIn("이미지 X", nemo)
                 self.assertIn("한국어 약함", nemo)
@@ -112,6 +117,13 @@ class LocalSetupUiTests(unittest.TestCase):
                 self.assertTrue(page.evaluate("S.config.adaptive && S.config.adaptive.enabled"))
                 if self.shots:
                     page.screenshot(path=os.path.join(self.shots, "local-setup-done.png"))
+                # 2.9.12 코딩 모델 받기: 기본 로컬 모델은 그대로, 코딩 담당으로
+                dlg.locator(".setup-card[data-model='qwen3-coder:30b']").click()
+                dlg.locator("button:has-text('설치하고 코딩에 쓰기')").click()
+                page.wait_for_selector(".setup-done:has-text('코드 작업')", timeout=15000)
+                s = self.bridge._adaptive()
+                self.assertEqual((s["local"]["default_model"], s["local"]["roles"].get("code")), ("qwen3.5:4b", "qwen3-coder:30b"))
+                self.assertIn("코딩 담당", dlg.locator(".setup-card[data-model='qwen3-coder:30b']").inner_text() + dlg.inner_text())
                 self.assertEqual(errors, [])
             finally:
                 browser.close()

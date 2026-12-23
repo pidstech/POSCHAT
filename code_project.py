@@ -179,6 +179,7 @@ SLASH_HELP = [
     ("/todos", "지금 계획(할 일 목록)을 본다"),
     ("/mode [모드]", "권한 모드를 바꾼다(Shift+Tab): plan · ask · auto_edit · full_auto"),
     ("/permissions", "다시 묻지 않는 명령 규칙을 보고 지운다"),
+    ("/model [모델]", "이 화면의 모델을 바꾼다: PO 모드(코드는 코딩 담당 모델) · 로컬 모델 · Cloud 모델"),
     ("/status", "작업 폴더·Git·권한 모드·모델·작업 정보"),
     ("/usage", "사용량(AI 호출·토큰·POSTECH GenAI 크레딧)을 본다"),
     ("/memory", "프로젝트 지침 파일(AGENTS.md)을 편집기에서 연다"),
@@ -191,7 +192,7 @@ SLASH_HELP = [
 # 화면(web/code-agent.js)이 처리하는 명령. 백엔드로 오면 오류
 FRONT_COMMANDS = {"/help", "/clear", "/new", "/reset", "/resume", "/compact", "/undo", "/rewind", "/diff", "/revert", "/todos",
                   "/mode", "/permissions", "/status", "/usage", "/memory", "/apply", "/keep", "/discard", "/delete", "/worktree",
-                  "/report"}
+                  "/report", "/model"}
 BUILTIN_COMMANDS = FRONT_COMMANDS | {"/init", "/review", "/test", "/plan"}
 COMMAND_DIRS = (".poschat/commands", ".claude/commands")
 MAX_COMMAND_CHARS = 20000

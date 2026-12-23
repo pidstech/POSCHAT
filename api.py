@@ -103,6 +103,11 @@ MODES = ("a1", "responses", "chat_completions", ANTHROPIC_MODE, OPENAI_MODE, CHA
 POSTECH_MODES = ("a1", "responses", "chat_completions")   # POSTECH GenAI 게이트웨이로 가는 방식(POSTECH 키)
 # 계정마다 쓸 수 있는 모델이 달라 로그인 뒤 /v1/models로 받아 바꾼다. 받기 전의 기본값
 CHATGPT_MODELS = [("gpt-6.1-sol", "GPT-6.1 Sol")]
+
+
+def gpt6_family(model_id):
+    """2.9.12 사용자 결정: ChatGPT 요금제 목록은 GPT-6 계열만(GPT-4·5·o 계열은 숨긴다)."""
+    return str(model_id or "").lower().startswith("gpt-6")
 DEFAULT_CHATGPT_MODEL = CHATGPT_MODELS[0][0]
 CHATGPT_KEY = "chatgpt-plan"
 # 2.9.8: 어느 이용 방식에서든 ChatGPT에 로그인했으면 대화 모델 목록에 'chatgpt:<slug>'로 함께 보인다(그 대화만 요금제로)

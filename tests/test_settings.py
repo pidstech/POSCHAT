@@ -27,7 +27,7 @@ class SettingsTests(unittest.TestCase):
         compatible = bridge.save_settings({"api_mode": "chat_completions", "chat_completions_url": "http://api.test/v1/chat/completions"})
 
         self.assertFalse(responses["ok"])
-        self.assertIn("Responses API", responses["error"])
+        self.assertIn("Responses(GPT-5 계열)", responses["error"])   # 2.9.12: 방식을 뺐다
         self.assertFalse(compatible["ok"])
         self.assertIn("Chat Completions", compatible["error"])
 

@@ -887,6 +887,25 @@ async function caLocalSlash(text) {
       return true;
     case "/resume": caResume(arg); return true;
     case "/status": caStatus(); return true;
+    case "/model": {   // 2.9.12: PO 모드·로컬(코딩 담당)·Cloud 모델 고르기
+      const r = await caCall(api().code_agent_models());
+      if (!r) return true;
+      const pick = async (m) => {
+        const out = await caCall(api().code_agent_set_model(m));
+        if (!out) return;
+        await caRefresh();
+        caPrint(`⎿ 모델: ${out.label || r.options[0].label}`);
+      };
+      if (!arg) {
+        caAsk({ kind: "model", title: "Code 화면의 모델", index: Math.max(0, r.options.findIndex((o) => o.id === r.current)),
+          options: r.options.map((o) => ({ label: o.label, value: o.id })), onPick: pick });
+        return true;
+      }
+      const o = r.options.find((x) => x.id === arg || x.id === "local:" + arg) || r.options.find((x) => x.label.includes(arg));
+      if (!o) caPrint("고를 수 있는 모델: " + r.options.map((x) => x.id || "(기본)").join(", "), "error");
+      else await pick(o.id);
+      return true;
+    }
     case "/usage": caUsage(); return true;
     case "/todos": {
       if (need()) return true;
@@ -984,7 +1003,7 @@ function caStatus() {
     ["작업 폴더", st.workspace || "(없음)"],
     ["Git", p.git ? `브랜치 ${p.branch || "?"} · 커밋하지 않은 파일 ${p.changed || 0}개` : "Git 저장소가 아님"],
     ["권한 모드", `${label} — ${desc}`],
-    ["모델", st.auto_model ? `자동 선택(Adaptive AI)${st.model ? ` · 기본 ${st.model}` : ""}` : st.model || "(설정의 모델)"],
+    ["모델", st.auto_model ? `PO 모드(Adaptive AI)${st.model ? ` · 기본 ${st.model}` : ""}` : st.model || "(설정의 모델)"],
     ["프로젝트 지침", p.instructions && p.instructions.length ? p.instructions.join(", ") : "없음 (/init)"],
     ["짐작한 명령", (p.commands || []).map((c) => c.command).join(" · ") || "없음"],
     ["다시 묻지 않는 명령", `${(p.rules || []).length}개 (/permissions)`],
