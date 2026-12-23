@@ -279,12 +279,15 @@ class UiSmokeTests(unittest.TestCase):
         with sync_playwright() as p:
             browser, page, errors = self.open(p)
             try:
-                page.click("#btn-auto")
+                # 2.9.11: 자동화는 사이드바 대신 연결·도구 창의 '자동화' 탭
+                self.assertEqual(page.locator("#btn-auto").count(), 0)
+                page.click("#btn-mcp")
+                page.click(".hub-tab:has-text('자동화')")
                 page.click("button:has-text('에이전트 자동화 켜기')")
-                page.wait_for_selector("#tool-view .po-tab:has-text('Python · Jupyter')")
+                page.wait_for_selector(".modal .po-tab:has-text('Python · Jupyter')")
                 page.locator(".feature-toggle", has_text="Python·Jupyter 실행").locator("input").check()
-                page.wait_for_selector("#tool-view .po-tab:has-text('Python · Jupyter') small")  # '켜짐'
-                page.click("#tool-view .po-tab:has-text('원격 서버')")
+                page.wait_for_selector(".modal .po-tab:has-text('Python · Jupyter') small")  # '켜짐'
+                page.click(".modal .po-tab:has-text('원격 서버')")
                 page.fill("input[placeholder^='별칭']", "gpu1")
                 page.fill("input[placeholder^='호스트']", "gpu.example.ac.kr")
                 page.fill("input[placeholder='사용자']", "kim")
@@ -296,13 +299,10 @@ class UiSmokeTests(unittest.TestCase):
                 python = next(c for c in self.bridge.get_connectors()["connectors"] if c["id"] == "python")
                 self.assertTrue(python["enabled"])
                 self.shot(page, "page-automation")
-                # 연결·도구 창에서는 더 이상 탭으로 보이지 않는다(예전 이름으로 부르면 화면을 연다)
-                page.evaluate("document.querySelector('#btn-expand').hidden || document.querySelector('#btn-expand').click()")  # 1.19: 도구 화면은 사이드바를 접지 않는다
-                page.click("#btn-mcp")
-                page.wait_for_selector(".hub-tab.active")
+                # 연구 라이브러리는 여전히 본문 화면(탭이 아님), 자동화는 탭
                 tabs = page.locator(".hub-tab").all_inner_texts()
                 self.assertNotIn("연구 라이브러리", tabs)
-                self.assertNotIn("에이전트 자동화", tabs)
+                self.assertIn("자동화", tabs)
                 self.assertEqual(errors, [])
             finally:
                 browser.close()
@@ -363,7 +363,7 @@ class UiSmokeTests(unittest.TestCase):
             with sync_playwright() as p:
                 browser, page, errors = self.open(p, 390, 844)
                 try:
-                    for button, name in (("#btn-research", "research"), ("#btn-auto", "automation")):
+                    for button, name in (("#btn-research", "research"),):   # 2.9.11: 자동화는 연결·도구 탭
                         # 휴대폰에서는 사이드바가 서랍이다. 앱이 막 켜지며 다시 닫을 수 있어 열린 것을 확인하고 누른다
                         page.wait_for_function("typeof setCollapsed === 'function' && typeof S !== 'undefined' && !!S.config")
                         for _ in range(10):

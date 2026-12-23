@@ -415,7 +415,7 @@ class RoomFlowTests(unittest.TestCase):
         ag = seen["agent"]
         self.assertIn("b@example.com의 메시지]\n데이터 전처리 계획 세워 줘", seen["task"])
         self.assertTrue(ag.shared_room)
-        self.assertEqual((ag.browser, ag.mcp, ag.agent_mail, ag.paper, ag.desktop, ag.share_threads), (None, None, None, None, None, False))
+        self.assertEqual((ag.browser, ag.mcp, ag.paper, ag.desktop, ag.share_threads), (None, None, None, None, False))
         self.assertTrue(storage.is_session_dir(str(ag.workspace)))
         self.assertEqual(len(seen["context"]), 1)
         self.assertIn("당신은 b@example.com의 에이전트", seen["context"][0])

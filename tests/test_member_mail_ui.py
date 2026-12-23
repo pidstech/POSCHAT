@@ -147,9 +147,12 @@ class MemberMailUiTests(unittest.TestCase):
                 page.click(".modal .btn.primary:has-text('보내기')")
                 page.wait_for_function("() => document.querySelector('#toast').textContent.includes('b@example.com에게 보냈습니다')")
 
-                # a의 에이전트가 b의 에이전트에게 요청(agent_mail 도구가 쓰는 것과 같은 길)
+                # 2.9.11: 에이전트 우편은 뺐다. 예전 앱(2.9.3~2.9.10)이 보낸 요청을 흉내 낸다
+                import account
+                import member_mail
                 import storage
-                self.bridge._agent_mail_sender(self.thread_id, storage.load_thread(self.thread_id))("b@example.com", "검정력 0.9일 때 n을 다시 계산해 줘")
+                account.send_mail(self.bridge._config, "b@example.com", "agent",
+                                  member_mail.request_payload("검정력 0.9일 때 n을 다시 계산해 줘", self.thread_id, "실험 설계"))
 
                 # 받는 사람 b: 우편함 배지 → 받기 → 공유받은 대화와 띠
                 self.bridge.account_auth("logout")
@@ -165,10 +168,10 @@ class MemberMailUiTests(unittest.TestCase):
                 page.wait_for_selector(".mail-item .mail-note")
                 self.assertIn("검토 부탁해", share.inner_text())
                 self.assertIn("검정력 0.9", request.inner_text())
-                self.assertEqual(request.locator(".btn.primary").inner_text(), "내 에이전트에게 맡기기")
-                self.assertEqual(request.locator(".btn:not(.primary)").inner_text(), "거절")
+                self.assertEqual(request.locator(".btn.primary").count(), 0)       # 맡기기 없음(2.9.11)
+                self.assertIn("2.9.11부터 받지 않습니다", request.inner_text())
                 self.shot(page, "5-mailbox")
-                request.locator(".btn:has-text('거절')").click()
+                request.locator(".btn:has-text('지우기')").click()
                 page.wait_for_function("() => document.querySelectorAll('.mail-item').length === 1")
                 self.assertEqual(page.inner_text("#btn-mailbox .mail-badge"), "1")
                 share.locator(".btn.primary:has-text('받기')").click()
@@ -179,20 +182,17 @@ class MemberMailUiTests(unittest.TestCase):
                 self.assertTrue(page.locator(".mail-badge").first.is_hidden())
                 self.shot(page, "6-shared-thread")
 
-                # 에이전트 요청 대화의 띠와 답장 창
+                # 예전에 받은 에이전트 요청 대화의 띠
                 t = storage.new_thread()
                 t["title"] = "[에이전트 요청] a@example.com: 표본"
                 t["agent_request"] = {"from": "a@example.com", "reply_to": self.thread_id, "replied": False}
                 t["messages"] = [storage.make_message("user", "요청"), storage.make_message("assistant", "n = 64 입니다")]
                 storage.save_thread(t)
                 page.evaluate(f"async () => {{ await refreshThreads(); await openThread({t['id']!r}); }}")
-                page.wait_for_selector(".mail-banner button:has-text('답장 보내기')")
-                page.click(".mail-banner button:has-text('답장 보내기')")
-                page.wait_for_selector("textarea.mail-reply")
-                self.assertEqual(page.input_value("textarea.mail-reply"), "n = 64 입니다")
-                self.shot(page, "7-agent-reply")
-                page.click(".modal .btn.primary:has-text('답장 보내기')")
-                page.wait_for_function("() => document.querySelector('.mail-banner')?.textContent.includes('답장을 보냈습니다')")
+                page.wait_for_selector(".mail-banner")
+                self.assertIn("2.9.11부터", page.inner_text(".mail-banner"))     # 예전 요청 대화: 답장 버튼 없음
+                self.assertEqual(page.locator(".mail-banner button").count(), 0)
+                self.shot(page, "7-old-agent-request")
 
                 # 좁은 화면(휴대폰): 위쪽 막대가 넘치지 않는다
                 page.set_viewport_size({"width": 390, "height": 800})

@@ -294,32 +294,39 @@ function groupLabel(ts) {
 function renderSidebar() {
   const list = $("#thread-list");
   // 2.0: 이름을 고치는 중이면 다시 그리지 않는다(입력 칸이 사라짐). 끝나면 startRename이 다시 그린다
-  if (list.querySelector("input.thread-rename:not([data-done])")) return;
+  if (document.querySelector("#sidebar input.thread-rename:not([data-done])")) return;   // 2.9.11: 공용 작업 공간 패널 포함
   const keep = list.scrollTop;  // 목록을 다시 그려도 보던 자리를 지킨다
   list.innerHTML = "";
   let last = null;
   for (const t of S.threads) {
+    if (t.room) continue;   // 2.9.11: 공용 작업 공간은 따로 된 패널(web/rooms.js renderRoomPanel)에 보인다
     const g = groupLabel(t.updated);
     if (g !== last) {
       list.append(h("div", { class: "group-title" }, g));
       last = g;
     }
-    const item = h("div", { class: "thread" + (t.id === S.currentId ? " active" : ""), title: t.title },
-      h("span", { class: "t-title" }, t.title),
-      S.runningThreads.has(t.id) ? h("span", { class: "spinner-dot" }) : null,
-      h("span", { class: "t-actions" },
-        h("button", { title: "이름 변경", html: ICONS.pencil, onclick: (e) => { e.stopPropagation(); startRename(item, t); } }),
-        h("button", { title: "삭제", html: ICONS.trash, onclick: (e) => { e.stopPropagation(); deleteThread(t); } }),
-      ),
-    );
-    item.addEventListener("click", () => openThread(t.id));
-    item.addEventListener("dblclick", () => startRename(item, t));
-    list.append(item);
+    list.append(threadItem(t));
   }
   list.scrollTop = keep;
+  if (window.renderRoomPanel) renderRoomPanel();
   const ws = S.workspace;
   $("#ws-name").textContent = ws.path ? ws.name + (ws.has_init ? " · INIT.md" : "") : "선택 안 됨";
   $("#btn-workspace").title = ws.path || "작업 폴더를 선택하세요";
+}
+
+// 사이드바의 대화 한 줄(이름·실행 중 표시·이름 변경·삭제). 공용 작업 공간 패널도 같은 모양을 쓴다
+function threadItem(t) {
+  const item = h("div", { class: "thread" + (t.id === S.currentId ? " active" : ""), title: t.title },
+    h("span", { class: "t-title" }, t.title),
+    S.runningThreads.has(t.id) ? h("span", { class: "spinner-dot" }) : null,
+    h("span", { class: "t-actions" },
+      h("button", { title: "이름 변경", html: ICONS.pencil, onclick: (e) => { e.stopPropagation(); startRename(item, t); } }),
+      h("button", { title: "삭제", html: ICONS.trash, onclick: (e) => { e.stopPropagation(); deleteThread(t); } }),
+    ),
+  );
+  item.addEventListener("click", () => openThread(t.id));
+  item.addEventListener("dblclick", () => startRename(item, t));
+  return item;
 }
 
 function startRename(item, t) {
@@ -425,6 +432,7 @@ function renderThreadModel() {
     : roomChat ? "참가자에게 일반 메시지 보내기 (에이전트는 답하지 않습니다)" : "공용 작업 공간에 메시지 보내기 (내 에이전트가 답합니다)")
     : "무엇이든 물어보세요";
   if (window.roomFocus) roomFocus();
+  renderThreadAgent();
   picker.hidden = !S.thread || mode === "a1";
   if (picker.hidden) {
     if (window.renderChatgptBadge) renderChatgptBadge();
@@ -447,6 +455,55 @@ function renderThreadModel() {
   select.disabled = S.busy;
   if (window.renderChatgptBadge) renderChatgptBadge();   // 2.9.7 'ChatGPT 요금제 사용 중'(2.9.8: 입력란 아래)
   renderThreadEffort();
+}
+
+/* 2.9.11 Agents: 에이전트를 위쪽 스위치 대신 입력란에서 모델처럼 고른다(대화마다 저장).
+   "none" 일반 대화 · "default" 기본 에이전트 · 만든 에이전트 id. 고르지 않은 예전 대화는 예전 스위치 값(agent_mode)을 따른다 */
+function threadAgentChoice() {
+  const saved = S.thread && S.thread.agent;
+  if (saved === "none" || saved === "default") return saved;
+  if (saved && (S.agents || []).some((a) => a.id === saved)) return saved;
+  return saved || !("agent_mode" in S.config) || S.config.agent_mode ? "default" : "none";   // 지운 에이전트는 기본 에이전트로
+}
+
+function renderThreadAgent() {
+  const picker = $("#thread-agent-picker"), select = $("#thread-agent");
+  if (!picker || !select) return;
+  const room = S.thread && S.thread.room;
+  picker.hidden = !S.thread || !!room;
+  const choice = room ? "default" : threadAgentChoice();
+  const agents = S.agents || [];
+  select.replaceChildren(
+    h("option", { value: "none" }, "일반 대화"),
+    h("option", { value: "default" }, "기본 에이전트"),
+    agents.length ? h("optgroup", { label: "내 에이전트" }, ...agents.map((a) => h("option", { value: a.id }, a.name))) : null,
+    h("option", { value: "__manage" }, "에이전트 만들기·관리…"));
+  select.value = choice;
+  select.disabled = S.busy;
+  const persona = agents.find((a) => a.id === choice);
+  select.title = choice === "none" ? "일반 대화: 파일을 다루지 않고 대화만 합니다"
+    : choice === "default" ? "기본 에이전트: 작업 폴더의 파일을 읽고, 고치고, 명령을 실행하며 작업합니다"
+    : `${persona.name}${persona.permission === "read" ? " (읽기 전용)" : ""}${persona.description ? ": " + persona.description : ""}`;
+  picker.classList.toggle("agent-on", choice !== "none");
+  const on = choice !== "none";
+  if ($("#agent-toggle").checked !== on) {
+    $("#agent-toggle").checked = on;
+    renderWorkspaceChip();
+  }
+}
+
+async function chooseThreadAgent(value) {
+  if (value === "__manage") { renderThreadAgent(); return window.agentsOpen && agentsOpen(); }
+  const id = S.currentId;
+  const r = await api().set_thread_agent(id, value);
+  if (!r || !r.ok) { toast((r && r.error) || "에이전트를 바꾸지 못했습니다"); return renderThreadAgent(); }
+  if (id !== S.currentId) return;
+  S.thread = { ...S.thread, agent: r.thread.agent, model: r.thread.model };
+  S.config.default_agent = value;
+  S.config.agent_mode = value !== "none";
+  renderThreadModel();
+  renderWorkspaceChip();
+  if (S.thread && !S.thread.messages.length) renderMessages();
 }
 
 /* 2.9.3 회원 베타: 추론 강도를 위쪽 막대의 모델 옆에서 고른다(모든 대화에 적용, 다음 메시지부터).
@@ -654,6 +711,12 @@ function attachmentList(items) {
 
 /* 이미지·문서는 기본 앱으로 연다. 텍스트 첨부는 실행되지 않도록 Python이 내용만 돌려주고 여기서 보여 준다. */
 function openAttachment(a) {
+  // 2.9.11: 이미지·PDF는 앱 안의 오른쪽 뷰어로(열지 못하면 기본 앱으로 열기 단추)
+  if (window.viewerOpen && viewerCanShow(a.name)) return viewerOpen({ attachment: a.id }, a.name, () => openAttachmentOutside(a));
+  openAttachmentOutside(a);
+}
+
+function openAttachmentOutside(a) {
   api().open_attachment(a.id).then((r) => {
     if (!r || typeof r.text !== "string") return;
     modal({ title: r.name || a.name, wide: true,
@@ -806,12 +869,15 @@ function renderMessages() {
         },
       }, h("b", {}, title), h("span", {}, sub))));
     const tws = S.threadWs;
-    const sub = tws && tws.mode !== "none" && S.config.agent_mode
-      ? (tws.mode === "session" ? "에이전트가 이 대화 전용 폴더에서 일합니다(아래 폴더 칩으로 내 폴더로 바꿀 수 있음)"
-        : `작업 폴더: ${tws.name} · 에이전트 모드 켜짐`)
+    const choice = threadAgentChoice();   // 2.9.11: 입력란에서 고른 에이전트
+    const agentOn = choice !== "none";
+    const who = choice === "default" ? "에이전트" : ((S.agents || []).find((a) => a.id === choice) || {}).name || "에이전트";
+    const sub = tws && tws.mode !== "none" && agentOn
+      ? (tws.mode === "session" ? `${who}가 이 대화 전용 폴더에서 일합니다(아래 폴더 칩으로 내 폴더로 바꿀 수 있음)`
+        : `작업 폴더: ${tws.name} · ${who}`)
       : S.workspace.path
-        ? `작업 폴더: ${S.workspace.name}` + (S.config.agent_mode ? " · 에이전트 모드 켜짐" : "")
-        : "에이전트를 켜면 이 대화 전용 폴더에서 파일을 만들고 다룹니다";
+        ? `작업 폴더: ${S.workspace.name}` + (agentOn ? ` · ${who}` : " · 일반 대화")
+        : "입력란에서 에이전트를 고르면 이 대화 전용 폴더에서 파일을 만들고 다룹니다";
     box.append(h("div", { class: "empty" }, h("h1", {}, "무엇을 도와드릴까요?"), h("p", {}, sub), sug));
   } else {
     const banner = (window.roomBanner && roomBanner()) || (window.mailBanner ? mailBanner() : null);   // 2.9.3·2.9.4 띠
@@ -938,7 +1004,9 @@ async function refreshThreadWorkspace() {
   const info = id ? await api().thread_workspace_info(id) : null;
   if (id !== S.currentId) return;
   S.threadWs = info && info.ok ? info : null;
+  S.threadWsId = id;
   renderWorkspaceChip();
+  if (window.driveUpdate) driveUpdate();   // 2.9.11: 대화 폴더 패널
   if (S.thread && !S.thread.messages.length) renderMessages();
 }
 
@@ -950,7 +1018,7 @@ function chooseThreadWorkspace() {
     const res = await api().set_thread_workspace(id, mode, choose);
     close(null);
     if (!res || !res.ok) return toast((res && res.error) || "폴더를 바꾸지 못했습니다");
-    if (id === S.currentId) S.threadWs = res;
+    if (id === S.currentId) { S.threadWs = res; S.threadWsId = id; if (window.driveUpdate) driveUpdate(); }
     if (choose && res.folder) {
       S.workspace = { ...S.workspace, path: res.folder, name: res.folder_name };
       renderSidebar();
@@ -2410,6 +2478,7 @@ function applyState(state) {
   S.poAvailable = !!state.po_available;
   if (state.attach_limits) S.attachLimits = state.attach_limits;
   $("#agent-toggle").checked = !!state.config.agent_mode;
+  S.agents = state.agents || [];   // 2.9.11 Agents
   S.desktopSupported = !!state.desktop_supported;
   if (window.voiceInit) voiceInit(state.voice || {});
   renderDesktopToggle(!!state.desktop_available);
@@ -2547,12 +2616,7 @@ function bindUI() {
   $("#desktop-toggle").addEventListener("change", (e) => {
     if (e.target.checked) toast("컴퓨터 조작을 켰습니다. 보내면 POSCHAT 창이 최소화되고 AI가 파란 AI 커서로 묻지 않고 조작합니다(내 마우스 커서는 그대로). 멈추기: Ctrl+Alt+Esc");
   });
-  $("#agent-toggle").addEventListener("change", (e) => {
-    S.config.agent_mode = e.target.checked;
-    api().set_agent_mode(e.target.checked);
-    renderWorkspaceChip();
-    if (S.thread && !S.thread.messages.length) renderMessages();
-  });
+  $("#thread-agent").addEventListener("change", (e) => chooseThreadAgent(e.target.value));   // 2.9.11 Agents
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); newThread(); }
     if (e.key === "F11" && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); api().toggle_fullscreen?.(); }

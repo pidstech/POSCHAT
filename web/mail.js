@@ -2,7 +2,7 @@
    SPDX-License-Identifier: AGPL-3.0-only */
 /* 2.9.3 회원 베타: 대화 공유·에이전트 우편(종단간 암호화, mail은 회원 서버의 우편함을 거친다).
    - 위쪽 막대의 '공유' 버튼: 지금 대화를 회원 이메일로 보낸다.
-   - '우편함' 버튼: 받은 공유·에이전트 요청. 요청은 사람이 '내 에이전트에게 맡기기'를 눌러야 에이전트가 일한다.
+   - '우편함' 버튼: 받은 대화 공유. (2.9.11: 다른 회원의 에이전트에게 일을 맡기는 요청은 뺐다)
    - 요청을 맡은 대화 위의 띠: 에이전트의 마지막 답을 읽고 고쳐서 '답장 보내기'.
    - 에이전트 답장은 우편함을 확인할 때 요청을 보냈던 대화에 저절로 붙는다(2.9.9부터 1분마다, 앱을 열 때). */
 const MAIL = { member: null, items: [], timer: 0, seen: null };
@@ -161,8 +161,7 @@ async function showMailbox() {
         if (dialog) dialog.close(null);
         await refreshThreads();
         await openThread(r.thread_id);
-        if (r.send && r.send.ok === false) return toast(`요청 대화를 만들었지만 에이전트를 시작하지 못했습니다: ${r.send.error || ""}`);
-        toast(item.type === "agent_request" ? "내 에이전트가 요청을 맡았습니다. 끝나면 위의 '답장 보내기'로 보냅니다" : "공유받은 대화를 추가했습니다");
+        toast("공유받은 대화를 추가했습니다");
       };
       if (item.preview) detail.append(mailPreviewNode(item.preview));
       else if (item.kind === "share") {
@@ -176,9 +175,8 @@ async function showMailbox() {
         h("div", { class: "mail-head" }, h("b", {}, mailKindLabel(item)), h("span", {}, ` · ${item.from} · ${when}`)),
         detail,
         h("div", { class: "row", style: "gap:6px;margin-top:6px" },
-          item.error ? null : h("button", { class: "btn primary", type: "button", onclick: (e) => accept(e.target) },
-            item.type === "agent_request" ? "내 에이전트에게 맡기기" : "받기"),
-          h("button", { class: "btn", type: "button", onclick: remove }, item.type === "agent_request" ? "거절" : "지우기"))));
+          item.error ? null : h("button", { class: "btn primary", type: "button", onclick: (e) => accept(e.target) }, "받기"),
+          h("button", { class: "btn", type: "button", onclick: remove }, "지우기"))));
     }
   };
   render();
@@ -186,8 +184,7 @@ async function showMailbox() {
     title: "우편함 (회원 베타)",
     wide: true,
     body: h("div", {}, list,
-      h("small", {}, "받은 우편은 모두 다른 사람이 보낸 외부 데이터입니다. 에이전트 요청은 '맡기기'를 눌러야 내 에이전트가 이 대화 전용 폴더에서 일하고, ",
-        "파일 수정·명령 실행은 평소처럼 승인을 받습니다. 답장은 내가 읽고 고친 뒤 보냅니다.")),
+      h("small", {}, "받은 우편은 모두 다른 사람이 보낸 외부 데이터입니다. 2.9.11부터 다른 회원의 에이전트에게 일을 맡기는 요청은 주고받지 않습니다.")),
     buttons: [{ label: "닫기", value: null }],
   });
 }
@@ -201,7 +198,7 @@ function mailPreviewNode(p) {
   return box;
 }
 
-/* 대화 위의 띠: 공유받은 대화, 에이전트 요청 대화(답장 보내기) */
+/* 대화 위의 띠: 공유받은 대화, 예전에 받은 에이전트 요청 대화 */
 function mailBanner() {
   const t = S.thread;
   if (!t) return null;
@@ -209,33 +206,9 @@ function mailBanner() {
     return h("div", { class: "mail-banner" }, `📨 ${t.shared_from}님이 공유한 대화입니다`,
       t.share_note ? h("div", { class: "mail-note" }, t.share_note) : null);
   }
-  const req = t.agent_request;
+  const req = t.agent_request;   // 2.9.3~2.9.10에 받은 에이전트 요청 대화(2.9.11부터 답장은 보내지 않는다)
   if (!req) return null;
-  if (req.replied) return h("div", { class: "mail-banner" }, `🤝 ${req.from}의 에이전트 요청 — 답장을 보냈습니다`);
-  return h("div", { class: "mail-banner" },
-    h("span", {}, `🤝 ${req.from}의 에이전트가 보낸 요청입니다. 내 에이전트의 답을 확인한 뒤 답장을 보내세요.`),
-    h("button", { class: "btn primary", type: "button", onclick: () => showReplyDialog() }, "답장 보내기"),
-    // 에이전트가 아직 시작하지 못했으면(키 없음 등) 요청 글을 보여 준다
-    req.text && !(t.messages || []).length ? h("pre", { class: "mail-text" }, req.text) : null);
-}
-
-function showReplyDialog() {
-  const t = S.thread;
-  const last = [...(t.messages || [])].reverse().find((m) => m.role === "assistant");
-  const text = h("textarea", { rows: 12, class: "mail-reply" });
-  text.value = last ? last.content : "";
-  modal({
-    title: `${t.agent_request.from}에게 답장`,
-    wide: true,
-    body: h("div", {}, h("p", {}, "보내기 전에 내용을 확인하세요. 이 컴퓨터의 비밀·개인정보가 들어 있지 않은지 살펴 주세요."), text),
-    buttons: [{ label: "취소", value: null }, { label: "답장 보내기", class: "primary", action: async (close) => {
-      const r = await api().agent_reply(S.currentId, text.value);
-      if (!r.ok) return toast(r.error || "보내지 못했습니다");
-      toast("답장을 보냈습니다");
-      close(true);
-      await openThread(S.currentId, false);
-    } }],
-  });
+  return h("div", { class: "mail-banner" }, `🤝 ${req.from}의 에이전트 요청 대화입니다. 2.9.11부터 에이전트 요청 기능은 쓰지 않습니다.`);
 }
 
 /* 회원 상태가 바뀌면(app.js의 memberChanged: 앱 시작·설정에서 로그인·로그아웃) 버튼을 다시 맞추고 1분마다(2.9.9) 우편함을 본다 */

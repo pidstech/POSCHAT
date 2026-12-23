@@ -71,21 +71,23 @@ URL = "https://genai.postech.ac.kr/agent/api/a1/gpt"
 # 게이트웨이 Responses API에서 쓸 수 있는 GPT 모델(posicube-services/llm-agent-api README 기준)
 # 2.6: 기본(첫 줄)을 Claude Sonnet 5.5로(사용자 결정 2026-12-20)
 MODELS = [
+    # 2.9.11: 사용자 결정 — POSTECH GenAI 목록은 Gemini 3.8·Sonnet·Opus·GPT-6 계열만 남긴다(GPT-5.x·4.1 뺌, 2026-12-23)
     ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("gpt-6.1-sol", "GPT-6.1 Sol"),
+    ("gpt-6-astra", "GPT-6 Astra"),
+    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+]
+# Responses API(게이트웨이의 OpenAI Responses, 'a1 Responses' 이용 방식)는 -gs- GPT 모델만 받아 따로 둔다
+RESPONSES_MODELS = [
     ("gpt-5.1-gs-2025-11-13", "GPT-5.1"),
     ("gpt-5.2-gs-2025-12-11", "GPT-5.2"),
     ("gpt-5-gs-2025-08-07", "GPT-5"),
     ("gpt-5-mini-gs-2025-08-07", "GPT-5 mini"),
     ("gpt-4.1-mini-gs-2025-04-14", "GPT-4.1 mini"),
-    ("gpt-6.1-sol", "GPT-6.1 Sol"),
-    ("gpt-6-astra", "GPT-6 Astra"),
-    ("claude-opus-5-5", "Claude Opus 5.5"),
-    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
 ]
-# Responses API(게이트웨이의 OpenAI Responses)는 GPT 모델만 받는다
-RESPONSES_MODELS = [m for m in MODELS if m[0].startswith("gpt-") and "-gs-" in m[0]]
 DEFAULT_MODEL = MODELS[0][0]
-MODEL_LABELS = dict(MODELS)
+MODEL_LABELS = dict(RESPONSES_MODELS + MODELS)   # 예전 대화에 저장된 모델 이름도 보이게
 # 1.9 이전 목록의 잘못된 모델 ID. 게이트웨이는 Claude를 점 대신 -로 쓴다(claude-opus-5-5).
 MODEL_ALIASES = {"claude-opus-5.5": "claude-opus-5-5", "claude-sonnet-5.5": "claude-sonnet-5-5"}
 # 콘솔(에이전트 API)에 안내된 POSTECH GenAI의 OpenAI 호환 주소. 설정에 주소가 없으면 이 주소를 쓴다.

@@ -14,7 +14,6 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <link rel="stylesheet" href="code.css">
-  <link rel="stylesheet" href="lab.css">
   <link rel="stylesheet" href="adaptive.css">
 </head>
 <body>
@@ -36,16 +35,15 @@
       <button class="new-chat po-entry" id="btn-code" aria-pressed="false" aria-label="코드" title="코드: 작업 폴더의 코드를 전체 화면으로 열어 고치고, 에이전트에게 작업을 맡기고, 명령을 실행합니다">
         <span data-icon="code"></span><span class="sb-label">코드</span>
       </button>
-      <button class="new-chat po-entry" id="btn-lab" aria-label="Lab(실험 기록)" title="Lab: 실험 조건·코드 버전·환경·결과를 기록하고, 여러 실행을 비교하고, AI에게 해석을 묻습니다">
-        <span data-icon="flask"></span><span class="sb-label">Lab</span>
+      <button class="new-chat po-entry" id="btn-agents" aria-label="Agents(에이전트 만들기·관리)" title="Agents: 지시문·모델·권한을 정한 나만의 에이전트를 만들고 관리합니다. 입력란에서 모델처럼 고릅니다">
+        <span data-icon="spark"></span><span class="sb-label">Agents</span>
       </button>
       <button class="new-chat po-entry" id="btn-research" aria-label="연구 라이브러리" title="연구 라이브러리: 논문 라이브러리·BibTeX·작업 폴더 문서 검색">
         <span data-icon="book"></span><span class="sb-label">라이브러리</span>
       </button>
-      <button class="new-chat po-entry" id="btn-auto" aria-label="에이전트 자동화" title="에이전트 자동화: 에이전트의 Python·Jupyter 실행과 원격 서버(SSH) 실행">
-        <span data-icon="terminal"></span><span class="sb-label">자동화</span>
-      </button>
     </div>
+    <!-- 2.9.11: 공용 작업 공간은 대화 목록과 섞지 않고 따로 보인다(web/rooms.js가 채운다, 사용자 요청) -->
+    <section id="room-panel" class="room-panel" aria-label="공용 작업 공간" hidden></section>
     <nav id="thread-list"></nav>
     <div class="sb-bottom">
       <button class="sb-item" id="btn-workspace">
@@ -65,11 +63,8 @@
       <button class="icon-btn" id="btn-expand" title="사이드바 열기" data-icon="sidebar" hidden></button>
       <button class="icon-btn" id="btn-new-top" title="새 채팅" data-icon="edit" hidden></button>
       <div id="chat-title"></div>
-      <label class="mode-toggle" id="agent-label" title="에이전트 모드: 작업 폴더의 파일을 읽고, 고치고, 명령을 실행하며 작업합니다">
-        <input type="checkbox" id="agent-toggle">
-        <span class="track"><span class="thumb"></span></span>
-        <span>에이전트</span>
-      </label>
+      <!-- 2.9.11: 에이전트는 위쪽 스위치 대신 입력란에서 모델처럼 고른다(#thread-agent). 이 칸은 고른 값(에이전트로 일하는지)만 담는다 -->
+      <input type="checkbox" id="agent-toggle" hidden>
       <label class="mode-toggle" id="desktop-label" hidden
              title="컴퓨터 조작: AI가 화면을 보고 마우스·키보드로 다른 프로그램을 다룹니다. 묻지 않고 실행하며, Ctrl+Alt+Esc나 마우스를 화면 왼쪽 위 모서리로 밀면 멈춥니다">
         <input type="checkbox" id="desktop-toggle">
@@ -106,6 +101,10 @@
               </label>
             </div>
             <div class="composer-right">
+              <!-- 2.9.11 Agents: 일반 대화·기본 에이전트·내가 만든 에이전트를 대화마다 고른다 -->
+              <label class="thread-model-picker agent-picker" id="thread-agent-picker" hidden>
+                <select id="thread-agent" title="에이전트 (이 대화에만 저장, 새 대화도 같은 선택으로 시작)" aria-label="에이전트"></select>
+              </label>
               <!-- 2.9.8: 대화 모델·추론 강도는 입력란에서 고른다(이 대화에만 저장) -->
               <label class="thread-model-picker" id="thread-model-picker" hidden>
                 <select id="thread-model" title="대화 모델 (이 대화에만 저장)" aria-label="대화 모델"></select>
@@ -159,11 +158,12 @@
 <script src="vendor/xterm/addon-fit.js"></script>
 <script src="code-term.js"></script>
 <script src="code-ssh.js"></script>
-<script src="lab.js"></script>
 <script src="adaptive.js"></script>
 <script src="voice.js"></script>
 <script src="artifacts.js"></script>
+<script src="viewer.js"></script>
 <script src="mail.js"></script>
+<script src="agents.js"></script>
 <script src="rooms.js"></script>
 <script src="drive.js"></script>
 <script src="chatgpt.js"></script>

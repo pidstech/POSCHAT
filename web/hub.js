@@ -76,7 +76,6 @@ function hubShowing(id) {
 const PAGE = { id: null, rendered: null };
 const PAGES = {
   research: { title: "연구 라이브러리", button: "#btn-research", render: (panel) => renderResearch(panel) },
-  automation: { title: "에이전트 자동화", button: "#btn-auto", render: (panel) => renderAutomation(panel) },
 };
 
 function pageOpen(id) {
@@ -85,7 +84,7 @@ function pageOpen(id) {
   if (window.poLeave) poLeave();
   if (PAGE.id && PAGE.id !== id) $(PAGES[PAGE.id].button)?.classList.remove("active");
   PAGE.id = id;
-  for (const sel of ["#scroll", "#composer-wrap", "#thread-model-picker", "#agent-label", "#po-view"]) $(sel).hidden = true;
+  for (const sel of ["#scroll", "#composer-wrap", "#thread-model-picker", "#thread-agent-picker", "#po-view"]) $(sel).hidden = true;
   $("#tool-view").hidden = false;
   $("#chat-title").textContent = PAGES[id].title;
   $(PAGES[id].button)?.classList.add("active");
@@ -105,7 +104,6 @@ function pageLeave() {
   $("#tool-view").hidden = true;
   $("#scroll").hidden = false;
   $("#composer-wrap").hidden = false;
-  $("#agent-label").hidden = false;
   if (S.thread) $("#chat-title").textContent = S.thread.title;
   renderThreadModel();
   if (window.renderBrowserBar) renderBrowserBar();
@@ -1210,7 +1208,8 @@ async function showPluginDetail(name) {
 HUB_TABS.push({ id: "plugins", label: "플러그인", render: (panel) => renderPlugins(panel) });
 
 $("#btn-research").addEventListener("click", () => pageOpen("research"));
-$("#btn-auto").addEventListener("click", () => pageOpen("automation"));
+// 2.9.11: 자동화도 사이드바 대신 연결·도구 창의 탭(사용자 요청: 'lab이랑 자동화 패널에서 빼줘'). showHub("automation")도 이 탭을 연다
+HUB_TABS.push({ id: "automation", label: "자동화", render: (panel) => renderAutomation(panel) });
 
 /* ---------- 백엔드 이벤트 ---------- */
 

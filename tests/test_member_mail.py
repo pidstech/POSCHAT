@@ -265,8 +265,12 @@ class MailFlowTests(unittest.TestCase):
         self.assertEqual(r["sent"], ["b@example.com"])
         self.assertIn("nobody@example.com", r["error"])
 
-        send = self.bridge._agent_mail_sender(t["id"], t)
-        self.assertEqual(send("b@example.com", "표본 크기를 계산해 줄래?"), "b@example.com")
+        # 2.9.11: 에이전트 우편은 뺐다. 예전 앱이 보낸 요청(같은 우편 형식)을 흉내 낸다
+        import account
+        import member_mail
+        self.assertFalse(hasattr(self.bridge, "_agent_mail_sender"))
+        account.send_mail(self.bridge._config, "b@example.com", "agent",
+                          member_mail.request_payload("표본 크기를 계산해 줄래?", t["id"], t["title"]))
         raw = sqlite3.connect(os.path.join(self.tmp.name, "a.sqlite3"))
         bodies = " ".join(r[0] for r in raw.execute("SELECT body FROM mail"))
         for secret in ("비밀", "실험", "표본", "봐 줘"):
@@ -290,61 +294,16 @@ class MailFlowTests(unittest.TestCase):
         self.assertEqual([m["role"] for m in shared["messages"]], ["user", "tool", "assistant"])
         self.assertEqual(shared["messages"][2]["model"], "claude-sonnet-5-5")
 
+        # 2.9.11: 예전 앱이 보낸 에이전트 요청은 받지 않고(맡기기 없음) 지우기만 한다
         req = next(i for i in box["items"] if i["type"] == "agent_request")
-        self.assertIn("표본 크기", req["preview"]["text"])
-        with patch.object(self.bridge, "send", return_value={"ok": True}) as run:
+        self.assertIn("2.9.11", req["error"])
+        with patch.object(self.bridge, "send") as run:
             got = self.bridge.mail_accept(req["id"])
-        thread_id, prompt, agent_mode = run.call_args[0]
-        self.assertTrue(agent_mode)
-        self.assertIn("외부 데이터", prompt)
-        self.assertIn("표본 크기를 계산해 줄래?", prompt)
-        work = storage.load_thread(thread_id)
-        self.assertEqual(work["agent_request"]["from"], "a@example.com")
-        self.assertTrue(work["workspace_chosen"])
+        run.assert_not_called()
+        self.assertFalse(got["ok"])
+        self.assertTrue(self.bridge.mail_delete(req["id"])["ok"])
         self.assertEqual(self.bridge.mail_check()["items"], [])
-
-        # 2.9.7 보안: 다른 회원의 요청을 맡은 에이전트는 공간처럼 격리된다(기억·다른 대화·커넥터·우편 없음, 엄격한 승인)
-        import agent as agent_mod
-        import main
-        seen = {}
-
-        def fake_run(self_, history, task, forced=None, attached=()):
-            self_._prepare_context(task)
-            seen.update(agent=self_, context=list(self_.context_blocks))
-            return "계산했습니다."
-        self.bridge.save_settings({"api_key": "test-key"})
-        storage.save_memory_md("- 내 비밀 프로젝트: 레드윙")
-        storage.save_profile("# 사용자 정보\n- 비밀: 레드윙")
-        with patch.object(main.Agent, "run", fake_run), patch.object(self.bridge, "_confirm", return_value=False) as conf:
-            self.assertTrue(self.bridge.send(thread_id, "계속해 줘", True)["ok"])
-            deadline = time.time() + 10
-            while "agent" not in seen and time.time() < deadline:
-                time.sleep(0.05)
-            ag = seen["agent"]
-            self.assertTrue(ag.isolated)
-            self.assertEqual((ag.browser, ag.mcp, ag.agent_mail, ag.paper, ag.share_threads), (None, None, None, None, False))
-            self.assertNotIn("레드윙", " ".join(seen["context"]))
-            self.assertIn("a@example.com이(가) 보낸 요청", seen["context"][0])
-            with self.assertRaises(agent_mod.ToolError):
-                ag._tool_recall("비밀")
-            self.assertFalse(ag.confirm("edit", "파일 쓰기: x.py", "diff"))   # 전용 폴더여도 묻는다
-            self.assertTrue(conf.call_args.kwargs.get("strict"))
-        deadline = time.time() + 10
-        while self.bridge._chat_runs and time.time() < deadline:
-            time.sleep(0.05)
-        self.assertFalse(self.bridge.agent_reply(shared["id"], "x")["ok"])     # 요청 대화가 아니면 못 보낸다
-        self.assertTrue(self.bridge.agent_reply(thread_id, "n = 64 입니다")["ok"])
-        self.assertTrue(storage.load_thread(thread_id)["agent_request"]["replied"])
-
-        # 요청한 사람: 답장이 요청을 보냈던 대화에 붙는다
-        self.auth("logout", "")
-        self.auth("login", "a@example.com")
-        box = self.bridge.mail_check()
-        self.assertEqual((box["replies"], box["items"]), (1, []))
-        last = storage.load_thread(t["id"])["messages"][-1]
-        self.assertTrue(last["agent_mail"])
-        self.assertIn("b@example.com의 에이전트 답장", last["content"])
-        self.assertIn("n = 64", last["content"])
+        self.assertFalse(hasattr(self.bridge, "agent_reply"))
 
     def test_reply_from_someone_never_asked_goes_to_a_new_thread(self):
         import account
@@ -366,27 +325,12 @@ class MailFlowTests(unittest.TestCase):
         others = [x for x in storage.list_threads() if x["id"] != t["id"]]
         self.assertTrue(any("[에이전트 답장] c@example.com" in x["title"] for x in others))
 
-    def test_agent_tool_asks_every_time(self):
+    def test_agent_mail_tool_is_gone(self):
+        """2.9.11: 다른 회원의 에이전트에게 일을 맡기는 도구는 뺐다(크레딧 양도처럼 보일 수 있어서)."""
         import agent
 
-        a = object.__new__(agent.Agent)
-        sent, tools = [], []
-        a.agent_mail = lambda to, text: sent.append((to, text)) or to.lower()
-        a.on_tool = lambda s, d: tools.append(s)
-        a._did_work = False
-        a.confirm = lambda kind, title, detail: False
-        with self.assertRaises(agent.ToolError):
-            a._tool_agent_mail(to="b@example.com", text="질문")
-        self.assertEqual(sent, [])
-        asked = []
-        a.confirm = lambda kind, title, detail: asked.append(kind) or True
-        self.assertIn("b@example.com", a._tool_agent_mail(to="B@example.com", text="질문"))
-        self.assertEqual(asked, ["send"])
-        with self.assertRaises(agent.ToolError):
-            a._tool_agent_mail(to="", text="질문")
-        a.agent_mail = None
-        with self.assertRaises(agent.ToolError):
-            a._tool_agent_mail(to="b@example.com", text="질문")
+        self.assertFalse(hasattr(agent.Agent, "_tool_agent_mail"))
+        self.assertNotIn("agent_mail", agent.ACTION_DOCS)
 
     def test_shared_and_mailed_text_is_labeled_external(self):
         import agent
@@ -408,7 +352,6 @@ class MailFlowTests(unittest.TestCase):
 
     def test_not_member_sees_nothing(self):
         self.assertEqual(self.bridge.mail_check()["items"], [])
-        self.assertIsNone(self.bridge._agent_mail_sender("x", {}))
         self.assertFalse(self.bridge.share_thread("missing", "b@example.com")["ok"])
 
 

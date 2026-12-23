@@ -186,7 +186,7 @@ def step_kind(summary):
 TOOL_ARG = {"read": "path", "write": "path", "edit": "path", "multi_edit": "path", "list": "path", "glob": "pattern",
             "search": "pattern", "run": "command", "job_output": "job", "job_stop": "job", "skill": "name", "recall": "query",
             "mcp": "tool", "browser_open": "url", "paper_read": "pages", "web_search": "query", "web_fetch": "url",
-            "web_download": "url", "paper_search": "query"}
+            "web_download": "url", "paper_search": "query", "pdf_ocr": "path"}
 
 
 def tool_view(action):

@@ -7,24 +7,8 @@
       "label": "Claude Sonnet 5.5"
     },
     {
-      "id": "gpt-5.1-gs-2025-11-13",
-      "label": "GPT-5.1"
-    },
-    {
-      "id": "gpt-5.2-gs-2025-12-11",
-      "label": "GPT-5.2"
-    },
-    {
-      "id": "gpt-5-gs-2025-08-07",
-      "label": "GPT-5"
-    },
-    {
-      "id": "gpt-5-mini-gs-2025-08-07",
-      "label": "GPT-5 mini"
-    },
-    {
-      "id": "gpt-4.1-mini-gs-2025-04-14",
-      "label": "GPT-4.1 mini"
+      "id": "claude-opus-5-5",
+      "label": "Claude Opus 5.5"
     },
     {
       "id": "gpt-6.1-sol",
@@ -33,10 +17,6 @@
     {
       "id": "gpt-6-astra",
       "label": "GPT-6 Astra"
-    },
-    {
-      "id": "claude-opus-5-5",
-      "label": "Claude Opus 5.5"
     },
     {
       "id": "gemini-3.8-flash",
