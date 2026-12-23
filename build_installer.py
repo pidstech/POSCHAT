@@ -56,6 +56,8 @@ APP_DATA = [
     "--collect-binaries", "onnxruntime",
     # 1.11 개인 Claude API: Anthropic SDK는 리소스 모듈 일부를 처음 쓸 때 불러오므로 하위 모듈을 모두 넣는다.
     "--collect-submodules", "anthropic",
+    # 2.9.11 스캔 PDF 판독: pdf_ocr.py가 함수 안에서 불러오므로 확실히 넣는다(PDFium 라이브러리는 contrib 훅이 넣는다).
+    "--hidden-import", "pypdfium2",
 ]
 
 

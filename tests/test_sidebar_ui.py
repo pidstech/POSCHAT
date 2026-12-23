@@ -123,8 +123,9 @@ class SidebarUiTests(unittest.TestCase):
                 # 작업 폴더 경로는 말줄임하고 전체 경로는 툴팁으로
                 self.assertEqual(page.get_attribute("#btn-workspace", "title"), self.ws)
                 # 키보드: 기능 버튼과 아래 메뉴에 초점을 줄 수 있고 이름이 있다
-                for sel, name in (("#btn-research", "연구 라이브러리"), ("#btn-auto", "에이전트 자동화"), ("#btn-lab", "Lab")):
-                    self.assertIn(name, page.get_attribute(sel, "aria-label"))
+                self.assertIn("연구 라이브러리", page.get_attribute("#btn-research", "aria-label"))
+                # 2.9.11: Lab과 자동화는 사이드바에 없다(자동화는 연결·도구 창의 탭, 사용자 요청)
+                self.assertEqual(page.locator("#btn-lab, #btn-auto").count(), 0)
                 page.focus("#btn-settings")
                 self.assertEqual(page.evaluate("document.activeElement.id"), "btn-settings")
                 heights = page.evaluate("[...document.querySelectorAll('.sb-item, .sb-features .new-chat')]"
@@ -166,8 +167,8 @@ class SidebarUiTests(unittest.TestCase):
                 self.assertTrue(page.is_visible("#btn-expand"))
                 page.click("#btn-expand")
                 self.assertFalse(page.evaluate("document.querySelector('#app').classList.contains('collapsed')"))
-                # 1.19: Lab·라이브러리·자동화·플러그인은 사이드바를 그대로 둔다(다른 기능으로 바로 옮겨 가도록)
-                for button in ("#btn-research", "#btn-auto", "#btn-lab"):
+                # 1.19: 라이브러리는 사이드바를 그대로 둔다(다른 기능으로 바로 옮겨 가도록). 2.9.11: Lab·자동화 버튼은 없다
+                for button in ("#btn-research",):
                     page.click(button)
                     page.wait_for_selector("#tool-view", state="visible")
                     self.assertFalse(page.evaluate("document.querySelector('#app').classList.contains('collapsed')"), button)

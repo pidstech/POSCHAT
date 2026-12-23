@@ -53,6 +53,7 @@ document reading and the built-in Office MCP servers:
 |---|---|---|
 | pypdf | PDF text extraction | BSD-3-Clause |
 | olefile | HWP 5.0 container reading | BSD-2-Clause |
+| pypdfium2, pypdfium2_raw (PDFium and the libraries built into it: FreeType, libjpeg-turbo, libpng, zlib, OpenJPEG, Little CMS, libtiff, ICU, Abseil, AGG 2.3, fast_float, simdutf, LLVM libc) | Rendering scanned PDF pages to images for text recognition (version 2.9.11) | Apache-2.0 OR BSD-3-Clause (pypdfium2); BSD-3-Clause (PDFium); bundled libraries under their own permissive licenses, shipped in `licenses/python/pypdfium2-*` |
 | openpyxl | Excel reading and writing | MIT |
 | python-docx | Word writing | MIT |
 | python-pptx | PowerPoint writing | MIT |

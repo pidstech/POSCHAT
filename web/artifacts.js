@@ -133,6 +133,9 @@ function renderArtifactPanel() {
   const list = ART.open && threadArtifacts().get(ART.open.key);
   if (!list) return closeArtifact();
   const a = list[ART.open.version - 1];
+  if (window.viewerCleanup) viewerCleanup();   // 2.9.11: 같은 패널을 쓰는 파일 뷰어(web/viewer.js)를 접고 단추를 돌려 놓는다
+  for (const el of panel.querySelectorAll(".artifact-tabs, #artifact-copy, #artifact-save")) el.hidden = false;
+  panel.classList.remove("viewer-mode");
   panel.hidden = false;
   document.getElementById("app").classList.add("artifact-open");
   $("#artifact-title").textContent = a.title;

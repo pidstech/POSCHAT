@@ -137,6 +137,17 @@ def text_of(item):
     return text
 
 
+def save_text(item, text):
+    """2.9.11: 스캔 PDF를 판독한 글로 저장해 둔 글을 바꾼다(다음 질문에서도 다시 판독하지 않게)."""
+    path = storage.attachment_file(item["id"])
+    if path is None:
+        return
+    try:
+        (path.parent / TEXT_CACHE).write_text(text, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def image_data(item):
     """(MIME 형식, base64) — Responses API의 input_image로 보낸다."""
     path = storage.attachment_file(item["id"])

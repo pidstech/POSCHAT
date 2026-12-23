@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 import webview
 
 import adaptive_engine
+import agents_store
 import api
 import app_core
 import attachments
@@ -440,6 +441,65 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             open_path(path)
         return {"ok": True}
 
+    # ---- 2.9.11: 대화 폴더 패널(오른쪽 트리, web/drive.js를 함께 씀) ----
+
+    def _session_folder(self, thread_id):
+        """이 대화가 대화 전용 폴더에서 일하면 그 폴더, 아니면(내 폴더·일반 대화·공용 작업 공간) None."""
+        thread = storage.load_thread(thread_id)
+        if thread is None or thread.get("room"):
+            return None
+        path = self._thread_workspace(thread)
+        return Path(path) if path and storage.is_session_dir(path) else None
+
+    def _session_call(self, thread_id, fn):
+        import session_files
+        folder = self._session_folder(thread_id)
+        if folder is None:
+            return {"ok": False, "error": "이 대화는 대화 폴더를 쓰지 않습니다."}
+        try:
+            return {"ok": True, **(fn(folder, session_files) or {})}
+        except session_files.SessionFilesError as e:
+            return {"ok": False, "error": str(e)}
+        except OSError as e:
+            return {"ok": False, "error": f"파일을 다루지 못했습니다: {type(e).__name__}"}
+
+    def session_files(self, thread_id, sync=False):
+        return self._session_call(thread_id, lambda folder, sf: {**sf.listing(folder), "folder": str(folder)})
+
+    def session_file_open(self, thread_id, path=""):
+        def go(folder, sf):
+            if not path:
+                folder.mkdir(parents=True, exist_ok=True)
+                open_path(str(folder))
+                return {}
+            return self._open_safely(sf.resolve(folder, path))
+        return self._session_call(thread_id, go)
+
+    def session_file_reveal(self, thread_id, path=""):
+        def go(folder, sf):
+            target = sf.resolve(folder, path) if path else folder
+            target = target if target.is_dir() else target.parent
+            target.mkdir(parents=True, exist_ok=True)
+            open_path(str(target))
+            return {}
+        return self._session_call(thread_id, go)
+
+    def session_file_delete(self, thread_id, path):
+        return self._session_call(thread_id, lambda folder, sf: sf.remove(folder, path))
+
+    def session_file_upload(self, thread_id, upload_id, folder_rel, name, offset, data_b64, last):
+        import base64
+        import binascii
+
+        def go(folder, sf):
+            try:
+                data = base64.b64decode(data_b64 or "", validate=True)
+            except (binascii.Error, ValueError):
+                raise sf.SessionFilesError("잘못된 요청입니다.")
+            rel = sf.upload_chunk(folder, upload_id, folder_rel, name, offset, data, bool(last))
+            return {"path": rel} if rel else {}
+        return self._session_call(thread_id, go)
+
     def _workspace_info(self):
         ws = self._workspace()
         return {
@@ -467,8 +527,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             "skills": self._skills(),
             "busy": self._busy,
             "running_threads": list(self._chat_runs.copy()),
+            "agents": agents_store.load(),   # 2.9.11 Agents
             "config": {
                 "agent_mode": self._config.get("agent_mode", True),
+                "default_agent": self._config.get("default_agent", ""),   # 2.9.11 새 대화의 에이전트 선택
                 "history_messages": self._config.get("history_messages", 20),
                 "max_steps": self._config.get("max_steps", 25),
                 "permission": self._config.get("permission", "ask"),
@@ -542,6 +604,13 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             thread = storage.new_thread()
             # 1.17: 자동 선택을 켰으면 새 대화는 '자동'으로 시작한다(대화 위에서 직접 고른 모델로 언제든 바꿀 수 있다)
             thread["model"] = "auto" if adaptive_engine.active(self._config) else self._default_model()
+            # 2.9.11 Agents: 마지막으로 고른 에이전트로 시작한다(만든 에이전트에 모델이 있으면 그 모델로)
+            choice = self._config.get("default_agent") or ""
+            persona = agents_store.get(choice) if choice not in ("", agents_store.NONE, agents_store.DEFAULT) else None
+            if choice and (persona or choice in (agents_store.NONE, agents_store.DEFAULT)):
+                thread["agent"] = choice
+                if persona and persona.get("model") and (self._model_ok(persona["model"]) or self._routed_model_ok(persona["model"])):
+                    thread["model"] = persona["model"]
             storage.save_thread(thread)
             return thread
 
@@ -661,7 +730,8 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                     except (member_mail.MailError, account.AccountError):
                         pending.append(item)
                     continue
-                pending.append({**item, "type": payload.get("type"), "preview": member_mail.preview("agent", payload)})
+                extra = {"error": "에이전트 요청은 2.9.11부터 받지 않습니다. 지우세요."} if payload.get("type") == "agent_request" else {}
+                pending.append({**item, "type": payload.get("type"), "preview": member_mail.preview("agent", payload), **extra})
             else:
                 pending.append({**item, "type": "share"})
         if applied:
@@ -678,28 +748,24 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         return {"ok": True, "from": sender, "kind": kind, "type": payload.get("type"), "preview": member_mail.preview(kind, payload)}
 
     def mail_accept(self, mail_id):
-        """공유는 새 대화로 받고, 에이전트 요청은 새 대화에서 내 에이전트에게 맡긴다(전용 폴더, 평소의 승인 규칙)."""
+        """공유받은 대화를 새 대화로 받는다(2.9.11: 에이전트 요청은 받지 않는다)."""
         import account
         import member_mail
         try:
             sender, kind, payload = account.open_mail(self._config, mail_id)
             if payload.get("type") == "share":
                 thread = member_mail.import_share(sender, payload)
-                prompt = None
             elif payload.get("type") == "agent_request":
-                thread, prompt = member_mail.start_request_thread(sender, payload)
-                thread["workspace_chosen"] = True      # 외부 요청은 이 대화 전용 폴더에서만 일한다
-                storage.save_thread(thread)
+                # 2.9.11: 다른 회원의 에이전트에게 일을 맡기는 기능을 뺐다(크레딧 양도처럼 보일 수 있어서, 사용자 결정).
+                #  예전 앱이 보낸 요청은 받지 않는다(지우기만)
+                return {"ok": False, "error": "에이전트 요청은 2.9.11부터 받지 않습니다. 이 우편은 지우세요."}
             else:
                 return {"ok": False, "error": "알 수 없는 우편입니다."}
             account.delete_mail(self._config, mail_id)
         except (account.AccountError, member_mail.MailError) as e:
             return {"ok": False, "error": str(e)}
         self._push({"type": "threads_changed"})
-        result = {"ok": True, "thread_id": thread["id"]}
-        if prompt:
-            result["send"] = self.send(thread["id"], prompt, True)
-        return result
+        return {"ok": True, "thread_id": thread["id"]}
 
     def mail_delete(self, mail_id):
         import account
@@ -762,6 +828,27 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         hub = self._rooms()
         return self._room_call(lambda: (hub.action(str(room_id), str(action), str(email or "")), {"rooms": hub.status()})[1])
 
+    # ---- 2.9.11 공용 작업 공간: 에이전트끼리 소통(@자동 응답)·자동화(room_auto) ----
+
+    def room_auto_get(self, thread_id):
+        hub = self._rooms()
+        return self._room_call(lambda: {"auto": hub.auto_get(thread_id)})
+
+    def room_auto_save(self, thread_id, settings):
+        hub = self._rooms()
+        return self._room_call(lambda: {"auto": hub.auto_save(thread_id, settings)})
+
+    def _room_judge(self, thread_id, prompt):
+        """'AI가 판단해 맞으면' 자동화: 이 공간 대화의 내 모델에 짧게 묻는다(내 키·요금제, 로컬 모델이면 그대로 Cloud로 가지 않는다)."""
+        thread = storage.load_thread(thread_id) or {}
+        model = thread.get("model")
+        if adaptive_engine.local_only(self._config) and not self._thread_routed(model):
+            return ""
+        api_key = self._key_for(model)
+        if not api_key and self._api_needed(self._config, model):
+            return ""
+        return api.ask(api_key, prompt, timeout=60, settings=self._thread_api_settings(thread))
+
     def room_post(self, thread_id, text, attachment_ids=None, chat=False):
         """2.9.9: chat=True면 사람끼리 나누는 일반 메시지(에이전트가 답하지 않는다, 키 필요 없음)."""
         thread = storage.load_thread(thread_id) or {}
@@ -812,20 +899,24 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             if not target.exists():
                 import room_drive
                 raise room_drive.DriveError("이 PC에 아직 없습니다(받는 중). 잠시 뒤 다시 여세요.")
-            if target.is_file():
-                # 2.9.7 보안: 다른 참가자가 올린 .exe·.lnk·.bat·매크로 문서 등은 기본 앱으로 열면 실행된다.
-                #  이미지·문서만 열고, 나머지는 실행하지 않고 내용(글)만 앱 안에서 보여 준다(첨부 열기와 같은 규칙).
-                suffix = target.suffix.lower()
-                if not (suffix in attachments.IMAGE_TYPES or (suffix in documents.DOCUMENT_EXTS and suffix not in MACRO_EXTS)):
-                    limit = 512 * 1024
-                    with open(target, "rb") as f:
-                        data = f.read(limit + 1)
-                    return {"name": target.name, "text": data[:limit].decode("utf-8", "replace"),
-                            "truncated": len(data) > limit,
-                            "note": "실행될 수 있는 종류라 열지 않고 내용만 보여 줍니다. 직접 실행하려면 폴더에서 여세요."}
-            open_path(str(target))
-            return {}
+            return self._open_safely(target)
         return self._room_call(go)
+
+    @staticmethod
+    def _open_safely(target):
+        if target.is_file():
+            # 2.9.7 보안: 다른 참가자가 올린(2.9.11: 에이전트가 만든) .exe·.lnk·.bat·매크로 문서 등은 기본 앱으로 열면 실행된다.
+            #  이미지·문서만 열고, 나머지는 실행하지 않고 내용(글)만 앱 안에서 보여 준다(첨부 열기와 같은 규칙).
+            suffix = target.suffix.lower()
+            if not (suffix in attachments.IMAGE_TYPES or (suffix in documents.DOCUMENT_EXTS and suffix not in MACRO_EXTS)):
+                limit = 512 * 1024
+                with open(target, "rb") as f:
+                    data = f.read(limit + 1)
+                return {"name": target.name, "text": data[:limit].decode("utf-8", "replace"),
+                        "truncated": len(data) > limit,
+                        "note": "실행될 수 있는 종류라 열지 않고 내용만 보여 줍니다. 직접 실행하려면 폴더에서 여세요."}
+        open_path(str(target))
+        return {}
 
     def room_drive_reveal(self, thread_id, path=""):
         """파일이 있는 폴더를 연다."""
@@ -920,45 +1011,6 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         self._push({"type": "room_run", "thread_id": thread_id})
         threading.Thread(target=self._work, daemon=True,
                          args=(run_id, thread_id, history, task, True, None, api_key, workspace, list(attached), None, False)).start()
-        return {"ok": True}
-
-    def _agent_mail_sender(self, thread_id, thread):
-        """2.9.3: 에이전트의 agent_mail 도구. 회원이고 우편 키가 있을 때만."""
-        import account
-        import member_mail
-
-        if not (account.has_feature(self._config, "agents") and account.has_keys()):
-            return None
-
-        def send(to, text):
-            payload = member_mail.request_payload(text, thread_id, (thread or {}).get("title", ""))
-            sent = account.send_mail(self._config, to, "agent", payload)
-            member_mail.record_sent(thread_id, sent)
-            return sent
-        return send
-
-    def agent_reply(self, thread_id, text):
-        """에이전트 요청 대화의 답장을 요청한 회원에게 보낸다(사용자가 읽고 고친 글)."""
-        import account
-        import member_mail
-
-        thread = storage.load_thread(thread_id)
-        req = (thread or {}).get("agent_request") or {}
-        if not req.get("from"):
-            return {"ok": False, "error": "에이전트 요청 대화가 아닙니다."}
-        if not str(text or "").strip():
-            return {"ok": False, "error": "보낼 내용이 없습니다."}
-        try:
-            account.send_mail(self._config, req["from"], "agent", member_mail.reply_payload(text, req.get("reply_to")))
-        except account.AccountError as e:
-            return {"ok": False, "error": str(e)}
-        with self._lock:
-            thread = storage.load_thread(thread_id)
-            if thread:
-                thread["agent_request"]["replied"] = True
-                thread["messages"].append(storage.make_message("tool", f"📨 {req['from']}에게 답장을 보냈습니다",
-                                                               detail=str(text)[:20000]))
-                storage.save_thread(thread)
         return {"ok": True}
 
     def set_beta_reasoning(self, effort=None, fast=None):
@@ -1269,6 +1321,56 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             self._config["agent_mode"] = bool(enabled)
             storage.save_config(self._config)
 
+    # ---- 2.9.11 Agents: 에이전트 만들기·관리(사이드바 Agents), 대화마다 모델처럼 고르기(입력란) ----
+
+    def agents_list(self):
+        return {"ok": True, "agents": agents_store.load()}
+
+    def agent_save(self, data):
+        try:
+            item = agents_store.save(data)
+        except agents_store.AgentStoreError as e:
+            return {"ok": False, "error": str(e)}
+        except OSError as e:
+            return {"ok": False, "error": f"저장하지 못했습니다: {type(e).__name__}"}
+        return {"ok": True, "agent": item, "agents": agents_store.load()}
+
+    def agent_delete(self, agent_id):
+        try:
+            agents_store.delete(str(agent_id or ""))
+        except agents_store.AgentStoreError as e:
+            return {"ok": False, "error": str(e)}
+        with self._lock:
+            if self._config.get("default_agent") == agent_id:
+                self._config["default_agent"] = agents_store.DEFAULT
+                storage.save_config(self._config)
+        return {"ok": True, "agents": agents_store.load()}
+
+    def set_thread_agent(self, thread_id, agent_id):
+        """대화의 에이전트를 고른다: "none"(일반 대화) | "default"(기본 에이전트) | 만든 에이전트 id.
+        만든 에이전트에 모델이 정해져 있고 지금 이용 방식에서 쓸 수 있으면 대화 모델도 그 모델로. 새 대화도 같은 선택으로 시작한다."""
+        agent_id = str(agent_id or "")
+        persona = None
+        if agent_id not in (agents_store.NONE, agents_store.DEFAULT):
+            persona = agents_store.get(agent_id)
+            if persona is None:
+                return {"ok": False, "error": "에이전트를 찾을 수 없습니다(지웠을 수 있습니다)."}
+        with self._lock:
+            thread = storage.load_thread(thread_id)
+            if thread is None:
+                return {"ok": False, "error": "대화를 찾을 수 없습니다."}
+            if thread.get("room"):
+                return {"ok": False, "error": "공용 작업 공간에서는 늘 내 기본 에이전트가 답합니다."}
+            thread["agent"] = agent_id
+            model = (persona or {}).get("model")
+            if model and (self._model_ok(model) or self._routed_model_ok(model)):
+                thread["model"] = model
+            storage.save_thread(thread, update_timestamp=False)
+            self._config["default_agent"] = agent_id
+            self._config["agent_mode"] = agent_id != agents_store.NONE   # 예전 스위치 값도 맞춘다(CLI·옛 화면)
+            storage.save_config(self._config)
+        return {"ok": True, "thread": thread}
+
     def choose_workspace(self):
         result = self._window.create_file_dialog(webview.FOLDER_DIALOG, directory=self._workspace() or os.path.expanduser("~"))
         if result:
@@ -1446,6 +1548,53 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             return attachments.preview(attach_id)
         except (ValueError, OSError):
             return None
+
+    # ---- 2.9.11 대화 안 뷰어: 첨부·대화 폴더·공유 드라이브의 이미지·PDF를 앱 안(오른쪽 패널)에서 본다 ----
+
+    VIEW_KINDS = {".pdf": ("pdf", "application/pdf"), ".png": ("image", "image/png"), ".jpg": ("image", "image/jpeg"),
+                  ".jpeg": ("image", "image/jpeg"), ".gif": ("image", "image/gif"), ".webp": ("image", "image/webp"),
+                  ".bmp": ("image", "image/bmp"), ".svg": ("image", "image/svg+xml")}
+    VIEW_MAX = 60 * 1024 * 1024
+    VIEW_CHUNK = 1024 * 1024
+
+    def _view_target(self, source):
+        source = source if isinstance(source, dict) else {}
+        if source.get("attachment"):
+            return storage.attachment_file(str(source["attachment"]))
+        thread_id, rel = str(source.get("thread") or ""), str(source.get("path") or "")
+        if source.get("kind") == "session":
+            import session_files
+            folder = self._session_folder(thread_id)
+            return session_files.resolve(folder, rel) if folder is not None and rel else None
+        if source.get("kind") == "room":
+            return self._rooms().drive_of(thread_id)[1].local_file(rel) if rel else None
+        return None
+
+    def viewer_read(self, source, offset=0):
+        """뷰어가 읽을 파일 조각(1MB씩, base64). 이미지·PDF만(실행될 수 있는 파일은 다루지 않는다)."""
+        import base64
+        try:
+            target = self._view_target(source)
+        except Exception as e:   # 폴더 밖 경로·공간 오류
+            return {"ok": False, "error": str(e) or "열지 못했습니다"}
+        if target is None or not Path(target).is_file():
+            return {"ok": False, "error": "파일이 없습니다(받는 중이거나 지웠을 수 있습니다)."}
+        target = Path(target)
+        kind = self.VIEW_KINDS.get(target.suffix.lower())
+        if kind is None:
+            return {"ok": False, "error": "이미지·PDF만 앱 안에서 볼 수 있습니다."}
+        size = target.stat().st_size
+        if size > self.VIEW_MAX:
+            return {"ok": False, "error": "파일이 너무 커서 앱 안에서 볼 수 없습니다(60MB 초과). 폴더에서 여세요."}
+        offset = max(0, int(offset or 0))
+        try:
+            with open(target, "rb") as f:
+                f.seek(offset)
+                data = f.read(self.VIEW_CHUNK)
+        except OSError as e:
+            return {"ok": False, "error": f"읽지 못했습니다: {type(e).__name__}"}
+        return {"ok": True, "name": target.name, "kind": kind[0], "mime": kind[1], "size": size,
+                "data": base64.b64encode(data).decode("ascii"), "done": offset + len(data) >= size}
 
     def open_attachment(self, attach_id):
         """이미지·문서만 운영체제의 기본 앱으로 연다. 텍스트로 받은 파일(.bat·.vbs·.js·.hta·.html 등)은
@@ -2220,9 +2369,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             # 1.18.1: 웹 검색·읽기·논문 찾기(기능 끄기 또는 Local Only의 외부 도구 막기면 없음)
             web=connectors.feature_enabled(self._config, "web") and not block_tools,
             desktop=desktop_agent_,
-            agent_mail=self._agent_mail_sender(thread_id, thread) if agent_mode and not block_tools and not external else None,
             shared_room=room,
             external_request=request,
+            # 2.9.11 Agents: 이 대화에서 고른 에이전트(만든 에이전트면 지시문·읽기 전용). 공간·다른 회원의 요청에는 쓰지 않는다
+            persona=None if external or not agent_mode else agents_store.resolve(thread.get("agent"))[1],
         )
         started, outcome = time.monotonic(), "done"
         try:

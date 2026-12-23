@@ -58,6 +58,7 @@ PURPOSES = {
     "profile": ("summarization", "moderate"),         # USER.md 정리
     "thread_summary": ("summarization", "easy"),
     "po_note": ("summarization", "moderate"),
+    "ocr": ("extraction", "moderate"),               # 2.9.11 스캔 PDF·사진의 글 옮겨 적기(그림을 붙인다)
 }
 
 # ---- 분석 ----

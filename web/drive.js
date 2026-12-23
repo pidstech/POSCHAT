@@ -1,16 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Beomjoon Kim
 // SPDX-License-Identifier: AGPL-3.0-only
 /* 2.9.6 공용 작업 공간의 공유 드라이브: 오른쪽 패널(VS Code 탐색기처럼 폴더 트리).
-   서버(회원 서버)에 있는 드라이브를 모두가 함께 쓴다. 이 PC의 공간 폴더는 작업 사본이고 동기화는 뒤에서 저절로 된다(room_drive.py). */
+   서버(회원 서버)에 있는 드라이브를 모두가 함께 쓴다. 이 PC의 공간 폴더는 작업 사본이고 동기화는 뒤에서 저절로 된다(room_drive.py).
+   2.9.11: 같은 패널로 일반 대화의 '대화 폴더'(대화마다 있는 작업 폴더, session_files.py)도 보인다(사용자 요청). */
+const DRIVE_KINDS = {
+  room: { title: "공유 드라이브", list: "room_drive", open: "room_drive_open", reveal: "room_drive_reveal",
+    remove: "room_drive_delete", upload: "room_drive_upload", max: 10 * 1024 * 1024, storeKey: "poschat.driveOpen" },
+  session: { title: "대화 폴더", list: "session_files", open: "session_file_open", reveal: "session_file_reveal",
+    remove: "session_file_delete", upload: "session_file_upload", max: 50 * 1024 * 1024, storeKey: "poschat.folderOpen" },
+};
 const DRIVE = {
-  open: localStorage.getItem("poschat.driveOpen") !== "0",
+  kind: "", open: true,
   collapsed: new Set(JSON.parse(localStorage.getItem("poschat.driveCollapsed") || "[]")),
   thread: "", data: null, error: "", loading: false, timer: null, uploading: 0,
 };
-const DRIVE_MAX = 10 * 1024 * 1024;
+const driveK = () => DRIVE_KINDS[DRIVE.kind] || DRIVE_KINDS.room;
+// 대화 폴더 패널은 휴대폰처럼 좁은 화면에서는 기본으로 접는다(화면을 덮는 서랍이라). 한 번 열거나 닫으면 그 선택을 따른다
+const driveOpenPref = (kind) => {
+  const saved = localStorage.getItem(DRIVE_KINDS[kind].storeKey);
+  return saved === null ? !(kind === "session" && typeof isNarrow === "function" && isNarrow()) : saved !== "0";
+};
 
 function driveSaveUi() {
-  localStorage.setItem("poschat.driveOpen", DRIVE.open ? "1" : "0");
+  if (DRIVE.kind) localStorage.setItem(driveK().storeKey, DRIVE.open ? "1" : "0");
   localStorage.setItem("poschat.driveCollapsed", JSON.stringify([...DRIVE.collapsed].slice(-300)));
 }
 
@@ -19,9 +31,9 @@ function driveDom() {
   const btn = (id, title, icon, onclick) => h("button", { class: "icon-btn", id, title, "aria-label": title, html: ICONS[icon], onclick });
   const panel = h("aside", { id: "drive-panel", hidden: true, "aria-label": "공유 드라이브" },
     h("div", { class: "drive-head" },
-      h("b", {}, "공유 드라이브"),
+      h("b", { id: "drive-title" }, "공유 드라이브"),
       btn("drive-upload", "파일 올리기", "up", () => $("#drive-file").click()),
-      btn("drive-reveal", "내 PC에서 폴더 열기", "folder", () => driveCall("room_drive_open", "")),
+      btn("drive-reveal", "내 PC에서 폴더 열기", "folder", () => driveCall(driveK().open, "")),
       btn("drive-refresh", "새로 고침", "retry", () => driveLoad(true)),
       btn("drive-close", "패널 닫기", "close", () => driveToggle(false))),
     h("div", { id: "drive-tree", class: "drive-tree", role: "tree" }),
@@ -29,7 +41,7 @@ function driveDom() {
     h("input", { type: "file", id: "drive-file", multiple: true, hidden: true,
       onchange: (e) => { driveUpload([...e.target.files], ""); e.target.value = ""; } }));
   const tab = h("button", { id: "drive-tab", hidden: true, title: "공유 드라이브 열기", onclick: () => driveToggle(true) },
-    h("span", { html: ICONS.folder }), h("span", {}, "공유 드라이브"));
+    h("span", { html: ICONS.folder }), h("span", { id: "drive-tab-label" }, "공유 드라이브"));
   $("#app").insertBefore(panel, $("#artifact-panel"));
   $("#app").append(tab);
   // 파일을 끌어 놓으면 그 폴더(파일 위면 그 파일의 폴더)에 올린다. 채팅 첨부로는 가지 않게 여기서 멈춘다
@@ -60,14 +72,29 @@ function driveToggle(open) {
   driveUpdate(true);
 }
 
-/* 대화를 열거나 바꿀 때(roomFocus): 공간이면 패널(또는 접힌 탭)을, 아니면 아무것도 */
+/* 대화를 열거나 바꿀 때(roomFocus·대화 폴더 정보가 올 때): 공간이면 공유 드라이브, 대화 폴더에서 일하는 대화면 그 폴더를
+   패널(또는 접힌 탭)로, 아니면 아무것도 */
 function driveUpdate(sync = false) {
   driveDom();
   const room = S.thread && S.thread.room;
+  const ws = S.threadWs;
+  const kind = room ? "room" : (S.thread && ws && ws.mode === "session" && ws.path && S.currentId && S.threadWsId === S.currentId) ? "session" : "";
+  if (kind !== DRIVE.kind) {
+    DRIVE.kind = kind;
+    DRIVE.thread = "";            // 종류가 바뀌면 새로 읽는다
+    if (kind) DRIVE.open = driveOpenPref(kind);
+  }
   const panel = $("#drive-panel"), tab = $("#drive-tab");
-  const show = !!room && DRIVE.open;
+  if (kind) {
+    const k = driveK();
+    $("#drive-title").textContent = k.title;
+    $("#drive-tab-label").textContent = k.title;
+    $("#drive-tab").title = `${k.title} 열기`;
+    panel.setAttribute("aria-label", k.title);
+  }
+  const show = !!kind && DRIVE.open;
   panel.hidden = !show;
-  tab.hidden = !room || DRIVE.open;
+  tab.hidden = !kind || DRIVE.open;
   $("#app").classList.toggle("drive-open", show);
   clearInterval(DRIVE.timer);
   DRIVE.timer = null;
@@ -77,7 +104,8 @@ function driveUpdate(sync = false) {
   if (changed) { DRIVE.data = null; DRIVE.error = ""; driveRender(); }
   driveLoad(sync || changed);
   DRIVE.timer = setInterval(() => {      // 올리는 중·받는 중인 파일이 있으면 자주, 아니면 드물게 다시 본다
-    const busy = DRIVE.uploading || (DRIVE.data?.files || []).some((f) => f.status === "pending" || f.status === "missing");
+    const busy = DRIVE.uploading || (DRIVE.data?.files || []).some((f) => f.status === "pending" || f.status === "missing")
+      || (DRIVE.kind === "session" && S.runningThreads && S.runningThreads.has(DRIVE.thread));   // 에이전트가 일하는 중이면 자주
     if (busy || Date.now() % 15000 < 3000) driveLoad(false);
   }, 3000);
 }
@@ -87,9 +115,9 @@ async function driveLoad(sync) {
   if (!id || DRIVE.loading) return;
   DRIVE.loading = true;
   try {
-    const r = await api().room_drive(id, !!sync);
+    const r = await api()[driveK().list](id, !!sync);
     if (id !== DRIVE.thread) return;
-    if (r.ok) { DRIVE.data = r; DRIVE.error = ""; } else DRIVE.error = r.error || "공유 드라이브를 열지 못했습니다";
+    if (r.ok) { DRIVE.data = r; DRIVE.error = ""; } else DRIVE.error = r.error || `${driveK().title}를 열지 못했습니다`;
     driveRender();
   } finally {
     DRIVE.loading = false;
@@ -144,8 +172,14 @@ function driveRender() {
   const files = data.files || [];
   if (!files.length) {
     tree.append(h("div", { class: "drive-empty" }, "아직 파일이 없습니다.", h("br"),
-      "파일을 여기로 끌어 놓거나 ⬆ 올리기를 누르세요. 에이전트가 만든 파일도 여기에 모입니다."));
+      DRIVE.kind === "session" ? "이 대화에서 에이전트가 만든 파일이 여기에 보입니다. 파일을 끌어 놓거나 ⬆ 올리기를 누르면 에이전트가 쓸 수 있습니다."
+        : "파일을 여기로 끌어 놓거나 ⬆ 올리기를 누르세요. 에이전트가 만든 파일도 여기에 모입니다."));
   } else tree.append(...driveNodes(driveTree(files), 0));
+  if (DRIVE.kind === "session") {   // 이 PC의 폴더라 동기화 상태 대신 파일 수와 위치만
+    foot.replaceChildren(h("span", { title: data.folder || "" }, `파일 ${files.length}개${data.truncated ? "+" : ""}`),
+      h("span", { class: "drive-ok" }, "이 PC에만 있음"));
+    return;
+  }
   const pending = files.filter((f) => f.status === "pending").length + DRIVE.uploading;
   const errors = files.filter((f) => f.status === "error").length;
   foot.replaceChildren(...[
@@ -183,7 +217,8 @@ function driveNodes(node, depth) {
     const status = f.status === "pending" ? h("span", { class: "drive-st", title: "올리는 중" }, "⏳")
       : f.status === "missing" ? h("span", { class: "drive-st", title: "받는 중" }, "⬇")
       : f.status === "error" ? h("span", { class: "drive-st warn", title: f.reason || "공유하지 않았습니다" }, "⚠") : null;
-    const tip = `${f.path}\n${f.status === "error" ? (f.reason || "") : `마지막 수정: ${f.by || "?"} · ${driveAgo(f.at)}`}`;
+    const tip = `${f.path}\n${f.status === "error" ? (f.reason || "") : DRIVE.kind === "session" ? `마지막 수정: ${driveAgo(f.at)}`
+      : `마지막 수정: ${f.by || "?"} · ${driveAgo(f.at)}`}`;
     const row = h("div", { class: "drive-row file" + (f.status === "error" ? " local" : ""), role: "treeitem", tabindex: "0",
       style: `padding-left:${20 + depth * 14}px`, title: tip },
       h("span", { class: "drive-ico" }, driveIcon(f.name)),
@@ -193,7 +228,10 @@ function driveNodes(node, depth) {
       driveActions(f.path, false));
     row.dataset.parent = node.path;
     row.dataset.path = f.path;
-    const open = () => driveCall("room_drive_open", f.path);
+    // 2.9.11: 이미지·PDF는 앱 안의 뷰어로(대화 폴더·공유 드라이브 모두)
+    const open = () => (window.viewerOpen && viewerCanShow(f.name) && f.status !== "missing"
+      ? viewerOpen({ kind: DRIVE.kind, thread: DRIVE.thread, path: f.path }, f.name, () => driveCall(driveK().open, f.path))
+      : driveCall(driveK().open, f.path));
     row.addEventListener("click", (e) => { if (!e.target.closest(".drive-act")) open(); });
     row.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); open(); } });
     out.push(row);
@@ -206,8 +244,8 @@ function driveActions(path, isDir) {
   return h("span", { class: "drive-acts" },
     isDir ? h("button", { class: "drive-act", title: "이 폴더에 올리기", html: ICONS.up, onclick: () => driveUploadTo(path) }) : null,
     h("button", { class: "drive-act", title: "내 PC에서 폴더 열기", html: ICONS.folder,
-      onclick: () => driveCall("room_drive_reveal", path) }),
-    closed ? null : h("button", { class: "drive-act", title: "지우기(모든 참가자에게서)", html: ICONS.trash,
+      onclick: () => driveCall(driveK().reveal, path) }),
+    closed ? null : h("button", { class: "drive-act", title: DRIVE.kind === "session" ? "지우기" : "지우기(모든 참가자에게서)", html: ICONS.trash,
       onclick: () => driveDelete(path, isDir) }));
 }
 
@@ -233,11 +271,11 @@ function driveDelete(path, isDir) {
   modal({
     title: isDir ? "폴더 지우기" : "파일 지우기",
     body: h("p", {}, isDir ? `'${name}' 폴더와 그 안의 파일을 모두 지웁니다.` : `'${name}'을(를) 지웁니다.`, h("br"),
-      "공유 드라이브라 모든 참가자의 폴더에서 지워집니다."),
+      DRIVE.kind === "session" ? "이 PC의 대화 폴더에서 지워집니다(휴지통으로 가지 않습니다)." : "공유 드라이브라 모든 참가자의 폴더에서 지워집니다."),
     buttons: [{ label: "취소", value: null }, {
       label: "지우기", class: "danger", action: async (close) => {
         close(null);
-        const r = await api().room_drive_delete(DRIVE.thread, path);
+        const r = await api()[driveK().remove](DRIVE.thread, path);
         if (!r.ok) toast(r.error || "지우지 못했습니다");
         driveLoad(false);
       },
@@ -249,7 +287,8 @@ async function driveUpload(files, dir) {
   const id = DRIVE.thread;
   if (!id || !files.length) return;
   for (const file of files) {
-    if (file.size > DRIVE_MAX) { toast(`'${file.name}'은(는) 너무 큽니다(공유 드라이브는 파일당 10MB까지)`); continue; }
+    const k = driveK();
+    if (file.size > k.max) { toast(`'${file.name}'은(는) 너무 큽니다(${k.title}는 파일당 ${k.max / 1024 / 1024}MB까지)`); continue; }
     DRIVE.uploading++;
     driveRender();
     try {
@@ -259,12 +298,12 @@ async function driveUpload(files, dir) {
       for (;;) {
         const blob = file.slice(offset, offset + CHUNK);
         const last = offset + blob.size >= file.size;
-        r = await api().room_drive_upload(id, uid, dir, file.name, offset, await readBase64(blob), last);
+        r = await api()[k.upload](id, uid, dir, file.name, offset, await readBase64(blob), last);
         if (!r.ok) throw new Error(r.error);
         offset += blob.size;
         if (last) break;
       }
-      toast(`'${r.path || file.name}'을(를) 공유 드라이브에 올렸습니다`);
+      toast(`'${r.path || file.name}'을(를) ${k.title}에 올렸습니다`);
     } catch (e) {
       toast(`'${file.name}'을(를) 올리지 못했습니다: ${e.message || e}`);
     } finally {
@@ -285,5 +324,6 @@ async function driveUpload(files, dir) {
     }
     return prev && prev(ev);
   };
+  window.driveUpdate = driveUpdate;   // 2.9.11: app.js가 대화 폴더 정보를 받으면 부른다
   if (S.thread) driveUpdate();
 })();

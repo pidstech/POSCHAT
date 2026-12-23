@@ -48,7 +48,7 @@ async function poOpen() {
   if (window.codeLeave) codeLeave();  // 코드도 하나의 화면(탭은 그대로)
   if (window.pageLeave) pageLeave();
   PO.open = true;
-  for (const sel of ["#scroll", "#composer-wrap", "#thread-model-picker", "#agent-label"]) $(sel).hidden = true;
+  for (const sel of ["#scroll", "#composer-wrap", "#thread-model-picker", "#thread-agent-picker"]) $(sel).hidden = true;
   $("#po-view").hidden = false;
   $("#chat-title").textContent = "PO노트";
   $("#btn-po").classList.add("active");
@@ -67,7 +67,6 @@ function poLeave() {
   $("#po-view").hidden = true;
   $("#scroll").hidden = false;
   $("#composer-wrap").hidden = false;
-  $("#agent-label").hidden = false;
   $("#btn-po").classList.remove("active");
   if (window.renderBrowserBar) renderBrowserBar();
   if (S.thread) $("#chat-title").textContent = S.thread.title;

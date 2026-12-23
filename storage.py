@@ -189,7 +189,10 @@ def list_threads():
             t = json.loads(p.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             continue
-        threads.append({"id": t["id"], "title": t.get("title", "새 대화"), "updated": t.get("updated", 0)})
+        item = {"id": t["id"], "title": t.get("title", "새 대화"), "updated": t.get("updated", 0)}
+        if t.get("room"):   # 2.9.11: 공용 작업 공간 대화는 사이드바의 따로 된 패널에 보인다
+            item["room"] = True
+        threads.append(item)
     threads.sort(key=lambda t: t["updated"], reverse=True)
     return threads
 
