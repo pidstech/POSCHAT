@@ -232,6 +232,37 @@ class RoomServerTests(unittest.TestCase):
         self.acc.room_close(a, rid)                                        # 공간을 닫으면 드라이브도 지운다
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_drive")[0]["n"], 0)
 
+    def test_drive_member_limit(self):
+        """회원별 드라이브 상한: 모든 공간을 합쳐 200MB. 내 파일은 차이만, 남의 파일을 바꾸면 전체를 센다."""
+        self.assertEqual(acc.USER_DRIVE_BYTES, 200 * 1024 * 1024)
+        a, b = self.member("a@example.com"), self.member("b@example.com")
+        r1, r2 = self.room(a), self.room(a, "room-id-2222222222")
+        self.acc.room_invite(a, r1, {"email": "b@example.com", "wrapped": SEALED})
+
+        def put(who, rid, name, base, n):
+            body = {"entry": name * 43, "base": base, "meta": SEALED}
+            if n:
+                body["body"] = "x" * (n - len(SEALED))
+            return self.acc.drive_put(who, rid, body)[1]["seq"]
+
+        def refused(*args):
+            with self.assertRaises(acc.ApiError) as e:
+                put(*args)
+            self.assertEqual(e.exception.status, 413)
+            self.assertIn("회원 한도", e.exception.message)
+        with patch.object(acc, "USER_DRIVE_BYTES", 1000):
+            s1 = put(a, r1, "a", 0, 500)
+            put(a, r2, "b", 0, 400)
+            refused(a, r2, "c", 0, 101)                    # 모든 공간을 합쳐 센다
+            s1 = put(a, r1, "a", s1, 600)                  # 내 파일 바꾸기는 차이만 센다(900 → 1000)
+            refused(a, r1, "a", s1, 601)
+            sb = put(b, r1, "d", 0, 500)                   # 다른 회원의 한도는 따로
+            refused(a, r1, "d", sb, 500)                   # 남의 파일을 같은 크기로 바꿔도 내 몫으로 센다
+            put(a, r1, "d", sb, 0)                         # 가득 차도 지우기는 된다
+        with patch.object(acc, "USER_DRIVE_BYTES", 100):   # 상한을 내려도 있던 파일은 남고, 더 올리지만 못 한다
+            refused(a, r2, "e", 0, 100)
+            self.assertEqual(self.acc.drive_get(a, r1, "a" * 43)[1]["seq"], s1)
+
     def test_http_routes(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), acc.make_handler(self.acc))
         threading.Thread(target=server.serve_forever, daemon=True).start()
