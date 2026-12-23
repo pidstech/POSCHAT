@@ -34,6 +34,7 @@ import remote_fs
 import sandbox as sandbox_mod
 import storage
 from agent import ACTION_DOCS, AUTO_RUN_FILES, MAX_READ_CHARS, Agent, ToolError, _truncate
+from local_ai import valid_model_name as local_ai_valid
 from code_workspace import atomic_write
 
 MAX_TASKS = 100
@@ -781,8 +782,9 @@ class CodeAgentApi:
                         "commands": code_project.detect_commands(ws), "git": g is not None,
                         "branch": (g or {}).get("branch", ""), "changed": (g or {}).get("changed_count", 0),
                         "rules": self._ca_rules(ws), "memory_file": code_project.memory_file(ws)}
+            chosen = self._ca_model()   # 2.9.12 /model
             try:
-                model = self._thread_api_settings({}).model
+                model = self._ca_model_label(chosen) if chosen else self._thread_api_settings({}).model
             except Exception:
                 model = ""
             return {"tasks": self._ca().list(ws) if ws else [], "default_approval": self._ca_approval(), "approval": running.get("mode") if running else self._ca_approval(),
@@ -791,7 +793,8 @@ class CodeAgentApi:
                                       for tid, r in (self._ca_runs or {}).copy().items()}, "workspace": ws,
                     "android": self._code_android(), "project": info,
                     "slash": code_project.slash_help(ws if ws and not self._code_android() else None),
-                    "modes": list(APPROVALS), "model": model, "auto_model": adaptive_engine.active(self._config),
+                    "modes": list(APPROVALS), "model": model, "model_choice": chosen,
+                    "auto_model": adaptive_engine.active(self._config) and chosen in ("", "auto"),
                     "shell": dict(self._ca_shell) if self._ca_shell else None}
         return self._ca_call(go)
 
@@ -804,6 +807,56 @@ class CodeAgentApi:
             self._code_save_conf()
             self._ca_switch_running(mode, task_id)
             return {"approval": mode}
+        return self._ca_call(go)
+
+    # ---- 2.9.12 Code 화면의 모델(/model) ----
+
+    def _ca_model(self):
+        """Code 화면에서 고른 모델: ""(PO 모드가 켜져 있으면 PO 모드, 아니면 설정의 모델) | "auto" | "local:<모델>" | Cloud 모델.
+        PO 모드를 껐거나 지금 이용 방식에 없는 모델이면 ""로 본다."""
+        m = str(self._code_conf().get("model") or "")
+        if m == "auto" or adaptive_engine.local_model_of(m):
+            return m if adaptive_engine.active(self._config) else ""
+        return m if m and self._model_ok(m) else ""
+
+    def _ca_model_label(self, m):
+        coder = (adaptive_engine.settings(self._config)["local"].get("roles") or {}).get("code")
+        if m == "auto":
+            return "PO 모드" + (f" (코드 작업은 코딩 담당 {coder})" if coder else "")
+        local = adaptive_engine.local_model_of(m)
+        if local:
+            return f"로컬 · {local}" + (" · 코딩 담당" if local == coder else "")
+        return dict(self._models(self._mode())).get(m, m)
+
+    def code_agent_models(self):
+        """/model: 고를 수 있는 모델(PO 모드를 켰을 때만 PO 모드·로컬 모델)과 지금 고른 것."""
+        def go():
+            opts = [{"id": "", "label": "기본 — " + ("PO 모드" if adaptive_engine.active(self._config) else "설정의 대화 모델")}]
+            if adaptive_engine.active(self._config):
+                opts.append({"id": "auto", "label": self._ca_model_label("auto")})
+                try:
+                    rt = self._local_runtime()
+                    installed = [m["id"] for m in rt.models()] if rt.health().get("ok") else []
+                except Exception:
+                    installed = []
+                opts += [{"id": "local:" + mid, "label": self._ca_model_label("local:" + mid)} for mid in installed]
+            if not adaptive_engine.local_only(self._config):
+                opts += [{"id": mid, "label": label} for mid, label in self._models(self._mode())]
+            return {"current": self._ca_model(), "options": opts}
+        return self._ca_call(go)
+
+    def code_agent_set_model(self, model):
+        def go():
+            m = str(model or "")
+            if m and m != "auto" and not adaptive_engine.local_model_of(m) and not self._model_ok(m):
+                raise TaskError("고를 수 없는 모델입니다.")
+            if (m == "auto" or adaptive_engine.local_model_of(m)) and not adaptive_engine.active(self._config):
+                raise TaskError("PO 모드를 켜야 PO 모드·로컬 모델을 고를 수 있습니다(설정 → AI 실행 정책).")
+            if adaptive_engine.local_model_of(m) and not local_ai_valid(adaptive_engine.local_model_of(m)):
+                raise TaskError("로컬 모델 이름이 올바르지 않습니다.")
+            self._code_conf()["model"] = m
+            self._code_save_conf()
+            return {"model": m, "label": self._ca_model_label(m) if m else ""}
         return self._ca_call(go)
 
     def _ca_switch_running(self, mode, task_id=None):
@@ -848,8 +901,9 @@ class CodeAgentApi:
                 raise TaskError("맡길 작업을 입력하세요.")
             if task_id and self._ca_run(task_id):
                 raise TaskError("이 작업이 진행 중입니다. 추가 지시를 보내거나 끝난 뒤 다시 하세요.")
-            api_key = self._api_key()
-            if not api_key and self._api_needed(self._config, "auto"):  # 1.17: Local Only·로컬 모델이면 키 없이도 된다
+            chosen = self._ca_model() or "auto"     # 2.9.12 /model
+            api_key = self._key_for(chosen) if chosen != "auto" and not adaptive_engine.local_model_of(chosen) else self._api_key()
+            if not api_key and self._api_needed(self._config, chosen):  # 1.17: Local Only·로컬 모델이면 키 없이도 된다
                 raise TaskError(self._missing_key_error())
             store = self._ca()
             task = None
@@ -1126,11 +1180,12 @@ class CodeAgentApi:
             confirm=confirm, cancelled=lambda: not alive(), thread_id=None, share_threads=False,
             mcp=(lambda: manager.ensure(self._config, mcp_workspace, on_status, names={"context7"}))
             if not block_mcp and mode != "plan" else None,
-            api_settings=self._thread_api_settings({}), on_delta=None,
+            api_settings=self._thread_api_settings({"model": self._ca_model()}), on_delta=None,
             policy=connectors.Policy(dict(self._config)), browser=None, paper=None, review=self._ca_review(task_id, lambda: running.get("mode") or mode, alive),
             runner=self._code_runner(), on_plan=on_plan, on_run=on_run,
-            # 1.17: 자동 선택을 켰으면 엔진을 거친다. 코드 수정 단계는 '중요·위험'이라 Cloud 먼저, Local Only면 로컬 모델로
-            engine=self._make_engine({"model": "auto"}, api_key, lambda: not alive(), area="code_agent"),
+            # 1.17: PO 모드를 켰으면 엔진을 거친다. 2.9.12: 코딩 담당 모델이 있으면 코드 단계는 그 모델이(실패하면 Cloud),
+            # /model로 고른 로컬 모델이면 그 모델만, Cloud 모델이면 엔진 없이 그 모델로
+            engine=self._make_engine({"model": self._ca_model() or "auto"}, api_key, lambda: not alive(), area="code_agent"),
             prompt_cache=adaptive_engine.settings(self._config)["prompt_cache"],
             web=connectors.feature_enabled(self._config, "web") and not (
                 adaptive_engine.local_only(self._config) and adaptive_engine.settings(self._config)["local_only_tools"] == "block"),

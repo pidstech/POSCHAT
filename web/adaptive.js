@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Beomjoon Kim
 // SPDX-License-Identifier: AGPL-3.0-only
-/* Adaptive AI 화면(1.17): 'AI 실행 정책' 창, 로컬 AI(Ollama) 관리, 대화 모델 목록의 '자동'·'로컬' 선택지,
+/* Adaptive AI 화면(1.17): 'AI 실행 정책' 창, 로컬 AI(Ollama) 관리, 대화 모델 목록의 'PO 모드'(자동)·'로컬' 선택지,
    답변 아래 라우팅 표시(Local · 요약 / Cloud · 연구 추론 / Local → Cloud · 근거 검증 실패), 승격할 때 임시 답 표시.
    로컬 모델이 보낸 글·모델 이름·라이선스는 모두 글자(text)로만 넣는다(HTML로 해석하지 않는다). */
 
@@ -20,12 +20,13 @@ function adaptiveOn() {
   return !!(S.config && S.config.adaptive && S.config.adaptive.enabled);
 }
 
-/* 대화 모델 목록(app.js modeModels)에 '자동'과 로컬 모델을 더한다 */
+/* 대화 모델 목록(app.js modeModels)에 'PO 모드'(auto)와 로컬 모델을 더한다 */
 function adaptiveModelOptions(base) {
   if (!adaptiveOn()) return base;
-  const local = ADAPT.localModels.map((m) => ({ id: "local:" + m.id, label: `로컬 · ${m.id}` }));
+  const coder = S.config.adaptive.code_model || "";   // 2.9.12: 코딩 담당 모델은 표시해 직접 고를 수 있게
+  const local = ADAPT.localModels.map((m) => ({ id: "local:" + m.id, label: `로컬 · ${m.id}${m.id === coder ? " · 코딩" : ""}` }));
   const cloud = S.config.adaptive.policy === "local_only" ? [] : base;
-  return [{ id: "auto", label: "자동 (AI 실행 정책)" }, ...local, ...cloud];
+  return [{ id: "auto", label: "PO 모드 (AI 실행 정책)" }, ...local, ...cloud];
 }
 
 async function adaptiveRefreshModels() {
@@ -160,7 +161,8 @@ function adaptiveDone() {
 function adaptiveStatusText() {
   const a = S.config.adaptive || {};
   if (!a.enabled) return "꺼짐 — 대화마다 고른 모델을 그대로 씁니다(예전과 같음).";
-  return `켜짐 · ${(POLICY_INFO[a.policy] || [a.policy])[0]}` + (a.default_model ? ` · 기본 로컬 모델 ${a.default_model}` : " · 로컬 모델 없음");
+  return `켜짐 · ${(POLICY_INFO[a.policy] || [a.policy])[0]}` + (a.default_model ? ` · 기본 로컬 모델 ${a.default_model}` : " · 로컬 모델 없음")
+    + (a.code_model ? ` · 코딩 ${a.code_model}` : "");
 }
 
 function fmtBytes(n) {
@@ -192,7 +194,7 @@ async function showAdaptive() {
   // 로컬 AI
   const health = st.health || {};
   const statusLine = h("div", { class: "adaptive-health " + (health.ok ? "ok" : "bad") },
-    !st.supported ? "이 기기(안드로이드)에서는 로컬 AI를 쓸 수 없습니다. 자동 선택을 켜도 Cloud 모델만 고릅니다."
+    !st.supported ? "이 기기(안드로이드)에서는 로컬 AI를 쓸 수 없습니다. PO 모드를 켜도 Cloud 모델만 고릅니다."
       : health.ok ? `연결됨 · Ollama ${health.version || ""} · ${health.endpoint}${health.loopback ? " (이 PC)" : " (원격)"}`
       : `연결 안 됨 — ${health.error || "Ollama가 실행 중이 아닙니다."}`);
   const endpoint = h("input", { type: "url", value: s.local.endpoint || "http://127.0.0.1:11434", placeholder: "http://127.0.0.1:11434" });
@@ -210,6 +212,16 @@ async function showAdaptive() {
   const defaultModel = h("select", {}, h("option", { value: "" }, "(고르지 않음 — 로컬을 쓰지 않음)"),
     (st.models || []).map((m) => h("option", { value: m.id }, `${m.id} (${m.size_label || fmtBytes(m.size)})`)));
   defaultModel.value = s.local.default_model || "";
+  // 2.9.12 코딩 담당·생각 단계·메모리 유지
+  const codeOptions = (models) => [h("option", { value: "" }, "(없음 — 코드 작업도 위 기본 모델·Cloud)"),
+    ...models.map((m) => h("option", { value: m.id }, `${m.id} (${m.size_label || fmtBytes(m.size)})`))];
+  const codeModel = h("select", { id: "adaptive-code-model" }, ...codeOptions(st.models || []));
+  codeModel.value = (s.local.roles || {}).code || "";
+  const think = h("select", { id: "adaptive-think" },
+    h("option", { value: "auto" }, "자동 — 단계·짧은 일은 생각 없이, 어려운 질문만 생각(권장, 빠름)"),
+    h("option", { value: "off" }, "끔 — 가장 빠름"), h("option", { value: "on" }, "켬 — 느리지만 어려운 문제에 강함"));
+  think.value = s.local.think || "auto";
+  const keepAlive = h("input", { id: "adaptive-keep-alive", value: s.local.keep_alive || "30m", style: "width:90px", placeholder: "30m" });
   const numCtx = h("input", { type: "number", min: 2048, max: 262144, step: 1024, value: s.local.num_ctx || 8192 });
   const modelTable = h("div", { class: "table-scroll" });
   const fillModels = (models) => {
@@ -306,6 +318,8 @@ async function showAdaptive() {
       defaultModel.replaceChildren(h("option", { value: "" }, "(고르지 않음 — 로컬을 쓰지 않음)"),
         (fresh.models || []).map((m) => h("option", { value: m.id }, `${m.id} (${m.size_label})`)));
       defaultModel.value = s.local.default_model || "";
+      codeModel.replaceChildren(...codeOptions(fresh.models || []));
+      codeModel.value = (s.local.roles || {}).code || "";
     }
   };
   if (st.download) { ADAPT.pull = st.download; renderPull(); }
@@ -397,8 +411,8 @@ async function showAdaptive() {
   const section = (title, ...kids) => h("section", { class: "adaptive-section" }, h("h3", {}, title), ...kids);
   const body = h("div", { class: "adaptive-body" },
     h("p", { class: "muted" }, "요청의 종류·난이도·개인정보·이 PC의 로컬 모델·비용을 보고 로컬 AI와 Cloud 모델 중 하나를 자동으로 고릅니다. ",
-      "켜도 입력란에서 직접 고른 대화 모델은 바꾸지 않습니다. 새 대화는 '자동'으로 시작합니다."),
-    check(enabled, "자동 모델 선택 켜기", "끄면 예전처럼 대화마다 고른 Cloud 모델만 씁니다."),
+      "켜도 입력란에서 직접 고른 대화 모델은 바꾸지 않습니다. 새 대화는 'PO 모드'로 시작합니다."),
+    check(enabled, "PO 모드 켜기 (자동 모델 선택)", "끄면 예전처럼 대화마다 고른 Cloud 모델만 씁니다."),
     section("정책", ...policyBoxes),
     section("로컬 AI (Ollama)",
       h("div", { class: "row" }, h("small", { style: "flex:1;margin:0" }, "처음이면 간편 설정으로 이 PC에 맞는 모델을 바로 받으세요."),
@@ -411,6 +425,11 @@ async function showAdaptive() {
       h("div", { class: "row" },
         h("div", { class: "field", style: "flex:2" }, h("label", {}, "기본 로컬 모델"), defaultModel),
         h("div", { class: "field", style: "flex:1" }, h("label", { title: "긴 대화는 앱이 모델 한도·메모리 안에서 저절로 키웁니다(2.6.1)" }, "기본 문맥 길이(토큰, 길면 자동으로 늘림)"), numCtx)),
+      h("div", { class: "field" }, h("label", { for: "adaptive-code-model" }, "코딩 담당 모델"), codeModel,
+        h("small", {}, "PO 모드에서 코드 작업(코드 작성·수정, Code 화면)은 이 모델이 맡습니다. 실패하면 정책이 허용하는 만큼 Cloud로 다시 합니다. 간편 설정의 '코딩 전용'에서 받으면 저절로 정해집니다.")),
+      h("div", { class: "row" },
+        h("div", { class: "field", style: "flex:2" }, h("label", { for: "adaptive-think" }, "로컬 모델의 생각 단계(생각하는 모델만)"), think),
+        h("div", { class: "field", style: "flex:1" }, h("label", { for: "adaptive-keep-alive", title: "Ollama keep_alive. -1은 계속" }, "메모리에 남겨 둘 시간"), keepAlive)),
       h("small", { class: "muted block" }, st.resources && st.resources.reliable
         ? `이 PC: RAM ${fmtBytes(st.resources.ram_total)} (남은 ${fmtBytes(st.resources.ram_available)})` +
           (st.resources.gpus && st.resources.gpus.length ? ` · GPU ${st.resources.gpus.map((g) => `${g.name} ${fmtBytes(g.vram_free)}/${fmtBytes(g.vram_total)}`).join(", ")}` : "") +
@@ -466,6 +485,7 @@ async function showAdaptive() {
         const values = {
           enabled: enabled.checked, policy: policyValue(), endpoint: endpoint.value.trim(), allow_remote: remote.checked,
           default_model: defaultModel.value, num_ctx: numCtx.value, cloud_model: cloudModel.value, escalation: escalation.checked,
+          code_model: codeModel.value, think: think.value, keep_alive: keepAlive.value.trim(),
           max_escalations: maxEsc.value, local_retries: retries.checked ? 1 : 0, manual_fallback: manualFallback.checked,
           budget: { weekly_calls: weeklyCalls.value, weekly_credits: weeklyCredits.value }, max_cost_per_request: perRequest.value,
           latency: latency.value, privacy: { sensitive_local_only: sensitiveLocal.checked, attachments_to_cloud: attachCloud.checked },
@@ -554,6 +574,8 @@ async function showLocalSetup() {
     radio.checked = o.id === chosen;
     radio.addEventListener("change", () => { chosen = o.id; renderAction(); });
     const tags = [o.recommended ? h("span", { class: "setup-tag rec" }, "추천") : null,
+      o.coding_recommended ? h("span", { class: "setup-tag rec" }, "코딩 추천") : null,
+      o.family === "coding" && st.adaptive.code_model === o.id ? h("span", { class: "setup-tag have" }, "코딩 담당") : null,
       o.installed ? h("span", { class: "setup-tag have" }, "받아 둠") : null,
       !o.fits ? h("span", { class: "setup-tag warn" }, "이 PC에는 느릴 수 있음") : null,
       !o.disk_ok ? h("span", { class: "setup-tag warn" }, "디스크 부족") : null,
@@ -565,12 +587,20 @@ async function showLocalSetup() {
         h("small", {}, o.note),
         o.license && o.license !== "Apache-2.0" ? h("small", { class: "muted block" }, `라이선스: ${o.license}`) : null));
   });
-  // 2.7 Mamba 계열은 묶어서 아래에 보인다(자동 추천하지 않음)
-  const mambaAt = rec.options.findIndex((o) => o.family === "mamba");
-  const cardList = mambaAt < 0 ? cards : [...cards.slice(0, mambaAt),
-    h("div", { class: "setup-group" }, h("b", {}, "Mamba 계열"),
-      h("small", { class: "muted block" }, "하이브리드 Mamba 구조라 문맥이 길어져도 메모리가 덜 늘어 긴 문서·긴 대화에 강합니다. 이미지는 읽지 못하므로 사진·화면 질문과 컴퓨터 조작은 다른 모델(Cloud 등)이 맡습니다.")),
-    ...cards.slice(mambaAt)];
+  // 2.7 Mamba 계열·2.9.12 코딩 전용은 묶어서 아래에 보인다(자동 추천하지 않음)
+  const GROUPS = {
+    mamba: [h("b", {}, "Mamba 계열"),
+      h("small", { class: "muted block" }, "하이브리드 Mamba 구조라 문맥이 길어져도 메모리가 덜 늘어 긴 문서·긴 대화에 강합니다. 이미지는 읽지 못하므로 사진·화면 질문과 컴퓨터 조작은 다른 모델(Cloud 등)이 맡습니다.")],
+    coding: [h("b", {}, "코딩 전용"),
+      h("small", { class: "muted block" }, "다른 일은 덜해도 코딩을 잘하는 모델입니다. 받으면 '코딩 담당'이 되어 PO 모드의 코드 작업과 Code 화면을 맡고, "
+        + "다른 요청은 기본 로컬 모델·Cloud가 답합니다. 입력란의 모델 목록에서 직접 고를 수도 있습니다." + (rec.coding_pick ? "" : " 이 PC에서 빠르게 돌 만한 코딩 모델은 없습니다(받을 수는 있습니다)."))],
+  };
+  const cardList = [];
+  cards.forEach((c, i) => {
+    const fam = rec.options[i].family;
+    if (GROUPS[fam] && (i === 0 || rec.options[i - 1].family !== fam)) cardList.push(h("div", { class: "setup-group" }, ...GROUPS[fam]));
+    cardList.push(c);
+  });
   const enable = h("input", { type: "checkbox", style: "width:auto;margin:0 8px 0 0" });
   enable.checked = true;
 
@@ -589,7 +619,8 @@ async function showLocalSetup() {
 
   function renderAction() {
     const opt = rec.options.find((x) => x.id === chosen);
-    startBtn.textContent = opt && opt.installed ? "이 모델로 쓰기" : "설치하고 쓰기";
+    const coding = opt && opt.family === "coding";
+    startBtn.textContent = opt && opt.installed ? (coding ? "이 모델을 코딩에 쓰기" : "이 모델로 쓰기") : (coding ? "설치하고 코딩에 쓰기" : "설치하고 쓰기");
     startBtn.disabled = !opt || !opt.disk_ok;
   }
   renderAction();
@@ -634,7 +665,9 @@ async function showLocalSetup() {
       if (ev.kind === "setup") return renderSteps(ev);
       busy(false);
       if (ev.kind === "setup_done") {
-        renderSteps({ step: "settings", status: "done", message: ev.enabled ? "기본 로컬 모델로 정하고 자동 선택을 켰습니다." : "기본 로컬 모델로 정했습니다." });
+        renderSteps({ step: "settings", status: "done", message: (ev.coding ? "코딩 담당 모델로 정했습니다." : "기본 로컬 모델로 정했습니다.")
+          + (ev.enabled ? " PO 모드를 켰습니다." : "") });
+        if (ev.coding) st.adaptive.code_model = ev.model;
         if (ev.app) applyState(ev.app);
         adaptiveRefreshModels();
         const opt = rec.options.find((x) => x.id === ev.model);
@@ -643,7 +676,9 @@ async function showLocalSetup() {
         if (card && !card.querySelector(".setup-tag.have")) card.querySelector("b").append(h("span", { class: "setup-tag have" }, "받아 둠"));
         renderAction();
         action.replaceChildren(h("div", { class: "setup-done" },
-          h("b", {}, "준비됐습니다. "), ev.enabled ? "새 대화부터 가벼운 요청은 이 PC의 모델이, 어려운 요청은 Cloud 모델이 답합니다."
+          h("b", {}, "준비됐습니다. "), ev.coding
+            ? (ev.enabled ? "PO 모드에서 코드 작업과 Code 화면은 이 모델이 맡습니다. " : "") + "입력란의 모델 목록에서 '로컬 · " + ev.model + "'을 직접 고를 수도 있습니다."
+            : ev.enabled ? "새 대화부터 가벼운 요청은 이 PC의 모델이, 어려운 요청은 Cloud 모델이 답합니다."
             : "입력란의 대화 모델 목록에서 '로컬 · " + ev.model + "'을 고르면 씁니다."),
           h("div", { class: "row", style: "margin-top:8px" },
             h("button", { class: "btn", type: "button", onclick: () => adaptiveTestChat(ev.model) }, "시험 대화")));
@@ -671,10 +706,10 @@ async function showLocalSetup() {
     h("small", { class: "muted block" }, `${rec.basis} — ${rec.why}`),
     h("div", { class: "setup-cards" }, ...cardList),
     h("label", { style: "display:flex;align-items:center;margin:10px 0 4px;cursor:pointer" }, enable,
-      "받은 뒤 자동 선택 켜기 (가벼운 요청은 이 모델이, 어려운 요청은 Cloud가 답함)"),
+      "받은 뒤 PO 모드 켜기 (가벼운 요청·코드 작업은 이 PC의 모델이, 어려운 요청은 Cloud가 답함)"),
     ollamaLine,
     !st.gate ? null : h("small", { class: "muted block" }, "큰 모델을 고르면 요청을 어디로 보낼지 판정하는 작은 모델(Qwen3.5 0.8B, 약 1.2GB)도 함께 받습니다."),
-    h("small", { class: "muted block" }, "모델은 모두 Apache-2.0 라이선스이며 Ollama 공개 저장소에서 받습니다. POSCHAT은 모델을 함께 배포하지 않습니다."),
+    h("small", { class: "muted block" }, "모델은 라이선스를 카드에 따로 적은 것 말고는 모두 Apache-2.0이며 Ollama 공개 저장소에서 받습니다. POSCHAT은 모델을 함께 배포하지 않습니다."),
     h("div", { class: "row", style: "margin-top:12px" }, startBtn, stopBtn),
     progress, action);
   modal({ title: "로컬 모델 간편 설정", body, onClose: () => { ADAPT.setup = null; }, buttons: [{ label: "닫기", value: null }] });
@@ -684,7 +719,7 @@ async function showLocalSetup() {
 /* 설정 창에 넣는 칸 */
 function adaptiveSettingsField() {
   const line = h("small", { style: "flex:1;margin:0" }, adaptiveStatusText());
-  return h("div", { class: "field" }, h("label", {}, "AI 실행 정책 (자동 모델 선택·로컬 AI)"),
+  return h("div", { class: "field" }, h("label", {}, "AI 실행 정책 (PO 모드·로컬 AI)"),
     h("div", { class: "row" }, line,
       h("button", { class: "btn primary", type: "button", id: "btn-local-setup", onclick: () => showLocalSetup() }, "로컬 모델 간편 설정"),
       h("button", { class: "btn", type: "button", onclick: () => showAdaptive() }, "자세히")),

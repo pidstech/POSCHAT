@@ -878,7 +878,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             return {"ok": False, "need_key": True, "error": "공용 작업 공간에서는 내 메시지에 내 에이전트(내 API 키)가 답합니다. "
                                                             + self._missing_key_error()}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
-            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
+            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 'PO 모드' 또는 로컬 모델로 바꾸세요."}
         hub = self._rooms()
         return self._room_call(lambda: {"message": hub.post(thread_id, text, attachment_ids or [])})
 
@@ -1022,7 +1022,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             if not api_key and self._api_needed(self._config, thread.get("model")):
                 return {"ok": False, "error": "API 키가 없습니다(설정에서 넣으세요)."}
             if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
-                return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 '자동'이나 로컬 모델로)."}
+                return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 쓰지 않습니다(대화 모델을 'PO 모드'나 로컬 모델로)."}
         workspace = str(storage.session_dir(thread_id))
         with self._lock:
             if thread_id in self._chat_runs:
@@ -2135,7 +2135,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         if not key and (not routed or self._api_needed(self._config, model)):
             return {"ok": False, "error": self._missing_key_error()}
         if adaptive_engine.local_only(self._config) and not routed:
-            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델로 노트를 만들지 않습니다. 모델을 '자동' 또는 로컬 모델로 고르세요."}
+            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델로 노트를 만들지 않습니다. 모델을 'PO 모드' 또는 로컬 모델로 고르세요."}
         if self._po_generating:
             return {"ok": False, "error": "다른 노트를 만들고 있습니다. 끝난 뒤 다시 시도하세요."}
         try:
@@ -2246,7 +2246,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             return {"ok": False, "error": "다른 회원이 보낸 요청은 ChatGPT 요금제로 처리할 수 없습니다(OpenAI 약관). "
                                           "입력란의 대화 모델을 ChatGPT가 아닌 모델로 바꾼 뒤 다시 보내세요."}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread_model):
-            return {"ok": False, "error": "Local Only 정책이라 이 대화의 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
+            return {"ok": False, "error": "Local Only 정책이라 이 대화의 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 'PO 모드' 또는 로컬 모델로 바꾸세요."}
         desktop = bool(desktop) and command is None
         if desktop:
             refusal = self._desktop_refusal(thread_model)

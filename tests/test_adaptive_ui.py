@@ -121,7 +121,7 @@ class AdaptiveUiTests(unittest.TestCase):
                 row.locator("button:has-text('기능·라이선스')").click()
                 page.wait_for_selector(".adaptive-out:has-text('이미지')")
                 # 켜기 + Economy + 기본 로컬 모델
-                dlg.locator("label:has-text('자동 모델 선택 켜기') input").check()
+                dlg.locator("label:has-text('PO 모드 켜기') input").check()
                 dlg.locator("label.adaptive-policy:has-text('Economy') input").check()
                 dlg.locator("select").first.select_option("qwen2.5:7b")
                 self.shot(page, "adaptive-policy")
@@ -162,7 +162,7 @@ class AdaptiveUiTests(unittest.TestCase):
                 # 사용량·진단의 Adaptive 통계
                 page.evaluate("showHub('diagnostics')")
                 page.wait_for_selector(".hub-group h3:has-text('Adaptive AI')")
-                sec = page.locator(".hub-group:has(h3:has-text('자동 모델 선택'))")
+                sec = page.locator(".hub-group:has(h3:has-text('PO 모드'))")
                 self.assertIn("로컬로 끝냄", sec.inner_text())
                 self.assertIn("Cloud API 청구 비용만 0", sec.inner_text())
                 self.shot(page, "adaptive-stats")

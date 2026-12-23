@@ -74,7 +74,12 @@ DESIGN_RE = re.compile(r"(?i)(제안해|설계해|설계하고|평가 방법|기
 LOOKUP_RE = re.compile(r"(?i)(얼마|언제|어디|누구|몇|무엇|뭐야|뭐라고|알려 ?줘|뽑아|가장 \S+ (높|낮|긴|짧|큰|작|많|적)|"
                        r"(은|는|이|가)\?\s*$|\?\s*$|^(what|when|where|who|how (much|many))\b)")
 EDIT_RE = re.compile(r"(?i)(고쳐|수정해|바꿔|리팩터|구현해|만들어 ?줘|추가해|작성해 ?줘|fix|implement|refactor|rewrite|write (a|the) (function|class|code))")
-CODE_WORD_RE = re.compile(r"(?i)(코드|함수|버그|에러|오류 메시지|컴파일|스택 트레이스|traceback|exception|\bcode\b|\bbug\b|\bfunction\b|compile)")
+CODE_WORD_RE = re.compile(r"(?i)(코드|함수|버그|에러|오류 메시지|컴파일|스택 트레이스|traceback|exception|\bcode\b|\bbug\b|\bfunction\b|compile|"
+                          # 2.9.12: 코딩 담당 모델로 보낼 요청을 덜 놓치게(사용자 요청: "코드 정도는 걔가 담당")
+                          r"컴포넌트|클래스|메[서소]드|변수|스크립트|리팩터|디버그|디버깅|단위 테스트|유닛 테스트|테스트 코드|정규식|쿼리문|"
+                          r"엔드포인트|프론트엔드|백엔드|리액트|파이썬|자바스크립트|타입스크립트|코틀린|러스트|도커파일|코딩|프로그래밍|"
+                          r"\b(react|vue|python|javascript|typescript|kotlin|rust|golang|sql|regex|dockerfile|refactor|debug|unit test|"
+                          r"component|class|method|script|endpoint|frontend|backend)\b)")
 CODE_RE = re.compile(r"(?m)```|^\s*(def |class |import |#include|function |public |fn |module |always @)|\b\w+\.(py|js|ts|c|cpp|h|java|rs|go|sv|v|vhd|kt)\b|"
                      r"\b[a-z][a-z0-9]*_[a-z0-9_]*\([^)]*\)")
 TRANSLATE_RE = re.compile(r"(?i)(번역|영어로|한국어로 (옮|바꿔)|일본어로|중국어로|translate|in english|into korean)")
@@ -411,6 +416,28 @@ def light_ok_for(policy, a):
 def _eligible(policy, task, difficulty):
     limit = LOCAL_ELIGIBLE.get(policy, {}).get(task)
     return limit is not None and DIFFICULTIES.index(difficulty) <= DIFFICULTIES.index(limit)
+
+
+def route_coding(analysis, policy, coder, cloud, settings, stats=None, budget=None):
+    """2.9.12 코딩 담당(사용자 요청): 코딩 전용 로컬 모델(roles.code)을 받아 두었으면 PO 모드의 코드 작업은 그 모델이 맡는다.
+    파일·명령으로 이어지는 단계도 맡긴다(실행·저장은 지금처럼 매번 승인). 이 모델로 못 하는 요청(이미지를 못 읽음·문맥 초과·
+    메모리 부족)이거나 이 모델의 코딩 측정 성공률이 정책 기준보다 낮으면 None — 보통 라우팅(route)으로 간다.
+    검증에 실패하면 정책이 허용하는 만큼 Cloud로 다시 한다(Local Only는 승격하지 않음)."""
+    a = analysis
+    if coder is None or not coder.available:
+        return None
+    if (a.images and not coder.vision) or (coder.context_length and a.est_tokens > int(coder.context_length * 0.9)) \
+            or not coder.memory_ok:
+        return None
+    policy = policy if policy in POLICIES else "balanced"
+    rate, n = success_rate(stats, coder.model, "coding")
+    if policy != "local_only" and n >= MIN_SAMPLES and rate is not None and rate < FLOORS[policy]:
+        return None
+    cloud_ok = (cloud is not None and cloud.available and policy != "local_only" and not (budget or {}).get("exceeded"))
+    return Route(provider="local", model=coder.model, policy=policy, reason_code="coding_model",
+                 reason=f"{TASK_LABELS['coding']} · 코딩 전용 로컬 모델", analysis=asdict(a), stage="rule", est_cost=0,
+                 escalation=cloud_ok and bool((settings or {}).get("escalation", True)),
+                 fallback_model=cloud.model if cloud_ok else "")
 
 
 def route(analysis, policy, local, cloud, settings, stats=None, budget=None):

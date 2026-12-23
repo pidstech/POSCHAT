@@ -4,6 +4,8 @@
 
 - 추천 목록(RECOMMENDED)은 Ollama 공개 저장소에서 2026-12-20에 크기·라이선스를 확인한 모델만 둔다(모두 Apache-2.0).
 - 2.7 MAMBA: 하이브리드 Mamba 모델(Granite 4.0 -h, Nemotron 3 Nano). 고를 수만 있고 자동 추천하지 않는다.
+- 2.9.12 CODING: 다른 일은 덜해도 코딩을 잘하는 모델(사용자 요청). 받으면 '코딩 담당'(roles.code)이 되어 PO 모드의 코드 작업·
+  Code 화면을 맡는다(기본 로컬 모델은 그대로). 이 PC에 맞는 것 하나에 '코딩 추천'을 단다(coding_pick).
   실제로 받기 전에는 local_ai.pull_preview로 크기를 다시 확인한다.
 - 추천 기준(recommend): 모델 실행에 드는 메모리(local_ai.estimate_memory)가 '이 PC에서 빠르게 쓸 수 있는 메모리' 안에 드는 가장 큰 모델.
   · NVIDIA GPU: VRAM 전체의 95%  · Apple Silicon: RAM 전체의 65%(통합 메모리)
@@ -27,6 +29,7 @@ import local_ai
 
 GB = 2**30
 CPU_CAP = 5 * GB                  # GPU 없이 CPU로 돌릴 때 추천하는 모델 메모리 상한(이보다 크면 답이 너무 느리다)
+CODING_CPU_DENSE = 6 * GB         # 2.9.12 코딩 모델(통짜)을 CPU로: 7B까지(그보다 크면 한 단계에 몇 분)
 OLLAMA_PAGE = "https://ollama.com/download"
 OLLAMA_WIN_SETUP = "https://ollama.com/download/OllamaSetup.exe"
 LINUX_INSTALL = "curl -fsSL https://ollama.com/install.sh | sh"
@@ -68,6 +71,26 @@ MAMBA = [
              "RAM·통합 메모리 32GB 이상"},
 ]
 
+# 2.9.12 코딩 전용(사용자 요청: "딴건 잘 못해도 코딩은 엄청 잘하는 모델"). 2026-12-23 Ollama 공개 저장소에서 크기·라이선스 확인
+# (devstral-small-2는 저장소에 라이선스 파일이 없고 모델 페이지에 Apache 2.0). 작은 것부터 — coding_pick이 맞는 것 중 가장 큰 것을 고른다.
+CODING = [
+    {"id": "qwen2.5-coder:7b", "name": "Qwen2.5 Coder 7B", "size": 4_683_087_074, "tier": "코딩 · 가벼움",
+     "license": "Apache-2.0", "vision": False, "korean": True,
+     "note": "코딩 전용. RAM 8GB 노트북에서도 돌아감. 코드 작성·수정·설명(문맥 32K, 2024년 모델)"},
+    {"id": "qwen2.5-coder:14b", "name": "Qwen2.5 Coder 14B", "size": 8_988_123_810, "tier": "코딩 · 기본",
+     "license": "Apache-2.0", "vision": False, "korean": True,
+     "note": "코딩 전용. RAM 16GB 노트북에 알맞음. 7B보다 정확한 코드"},
+    {"id": "gpt-oss:20b", "name": "gpt-oss 20B", "size": 13_793_441_427, "tier": "코딩 · 표준",
+     "license": "Apache-2.0", "vision": False, "korean": True, "moe": True, "think_levels": True,
+     "note": "OpenAI 공개 모델(MoE, 실행 약 3.6B)이라 GPU 없이도 빠름. 코딩·도구 호출에 강함. RAM 16GB면 다른 앱을 줄여야 빠듯하게 돎"},
+    {"id": "devstral-small-2:24b", "name": "Devstral Small 2 24B", "size": 15_177_373_679, "tier": "코딩 · 고급",
+     "license": "Apache-2.0", "vision": True, "korean": True,
+     "note": "Mistral의 코딩 에이전트 모델(SWE-bench Verified 65.8%, Mistral 발표). 통짜 24B라 NVIDIA GPU 24GB 이상이나 Apple Silicon 32GB 이상"},
+    {"id": "qwen3-coder:30b", "name": "Qwen3 Coder 30B", "size": 18_556_700_222, "tier": "코딩 · 최고",
+     "license": "Apache-2.0", "vision": False, "korean": True, "moe": True,
+     "note": "코딩 전용 MoE(실행 3.3B)라 빠름. RAM 32GB 노트북이나 Apple Silicon 32GB 이상"},
+]
+
 # 2.7 Auto 판정(adaptive_gate)용 작은 모델. 대화 모델이 이보다 크면 함께 받아 roles.gate로 정한다
 GATE_MODEL = "qwen3.5:0.8b"
 GATE_SELF = ("qwen3.5:0.8b", "qwen3.5:2b")   # 이 대화 모델은 그 자체로 판정에 쓴다(따로 받지 않음)
@@ -104,23 +127,39 @@ def fast_budget(res):
     return local_ai.CONSERVATIVE_BUDGET, "cpu", "사양을 알아내지 못해 보수적으로 봄"
 
 
+def coding_room(res, budget, mode, m):
+    """2.9.12 코딩 모델이 이 PC에서 쓸 만한 메모리. 코딩은 조금 느려도 받아들이므로 CPU에서는 RAM을 더 쓴다:
+    통짜 모델은 RAM 70%와 6GB(7B) 중 작은 쪽, MoE는 RAM 75%까지. GPU·Apple Silicon은 대화 모델과 같은 기준."""
+    if mode != "cpu":
+        return budget
+    total = (res or {}).get("ram_total") or 0
+    if not total:
+        return budget
+    return int(total * 0.75) if m.get("moe") else min(int(total * 0.7), CODING_CPU_DENSE)
+
+
 def recommend(res, disk_free=None, num_ctx=8192):
     """{"budget", "mode", "basis", "pick", "options"}. options의 각 모델에 need(메모리 추정)·fits·disk_ok를 붙인다."""
     budget, mode, basis = fast_budget(res)
     # MoE는 메모리는 전체만큼 들지만 실행은 일부만 하므로, CPU 속도 상한(CPU_CAP) 대신 RAM 절반까지 본다
     moe_budget = int(((res or {}).get("ram_total") or 0) * 0.5) if mode == "cpu" else budget
     options = []
-    for m in RECOMMENDED + MAMBA:
+    for m in RECOMMENDED + CODING + MAMBA:
         need = local_ai.estimate_memory(m["size"], num_ctx)
         disk_ok = disk_free is None or disk_free >= m["size"] + 2 * GB   # 받는 동안 쓰는 여유 공간
         room = max(budget, moe_budget) if m.get("moe") else budget
+        if m in CODING:
+            room = coding_room(res, budget, mode, m)
         options.append({"license": LICENSE, "vision": True, "korean": True, "family": "transformer", **m,
-                        **({"family": "mamba"} if m in MAMBA else {}),
+                        **({"family": "mamba"} if m in MAMBA else {}), **({"family": "coding"} if m in CODING else {}),
                         "need": need, "fits": need <= room, "disk_ok": disk_ok, "size_label": f"{m['size'] / GB:.1f}GB"})
-    fitting = [o for o in options if o["fits"] and o["disk_ok"] and o["family"] != "mamba"]   # 자동 추천은 기존 목록에서만
+    fitting = [o for o in options if o["fits"] and o["disk_ok"] and o["family"] == "transformer"]   # 자동 추천은 기존 목록에서만
     pick = fitting[-1]["id"] if fitting else (options[0]["id"] if options[0]["disk_ok"] else "")
+    coders = [o for o in options if o["family"] == "coding" and o["fits"] and o["disk_ok"]]
+    coding_pick = coders[-1]["id"] if coders else ""     # 2.9.12: 이 PC에 맞는 가장 큰 코딩 모델
     for o in options:
         o["recommended"] = o["id"] == pick
+        o["coding_recommended"] = o["id"] == coding_pick
     if mode == "cpu" and res and res.get("ram_total"):
         why = "GPU가 없어 CPU로 돌리므로, 답이 너무 느리지 않은 크기까지만 권합니다."
     elif mode == "gpu":
@@ -131,11 +170,16 @@ def recommend(res, disk_free=None, num_ctx=8192):
         why = "사양을 몰라 작은 모델을 권합니다."
     if not pick:
         why = "디스크 공간이 모자라 받을 수 있는 모델이 없습니다. 공간을 비운 뒤 다시 여세요."
-    return {"budget": budget, "mode": mode, "basis": basis, "why": why, "pick": pick, "options": options}
+    return {"budget": budget, "mode": mode, "basis": basis, "why": why, "pick": pick, "coding_pick": coding_pick, "options": options}
 
 
 def find(model_id):
-    return next((m for m in RECOMMENDED + MAMBA if m["id"] == model_id), None)
+    return next((m for m in RECOMMENDED + MAMBA + CODING if m["id"] == model_id), None)
+
+
+def is_coding(model_id):
+    """2.9.12: 코딩 전용 목록의 모델인지(받으면 코딩 담당 roles.code로 정한다)."""
+    return any(m["id"] == model_id for m in CODING)
 
 
 # ---- Ollama 찾기·켜기·설치 ----

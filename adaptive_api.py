@@ -37,7 +37,8 @@ class AdaptiveApi:
     def _adaptive_public(self):
         s = self._adaptive()
         return {"enabled": s["enabled"], "policy": s["policy"], "show_badge": bool(s.get("show_badge", True)),
-                "default_model": s["local"].get("default_model") or "", "local_supported": local_ai.SUPPORTED}
+                "default_model": s["local"].get("default_model") or "", "local_supported": local_ai.SUPPORTED,
+                "code_model": (s["local"].get("roles") or {}).get("code") or ""}
 
     def _cloud_guard(self, kind):
         """api.cloud_guard: Local Only 정책이면 Cloud 모델 호출을 막는다(라우터를 거치지 않는 호출까지)."""
@@ -114,6 +115,19 @@ class AdaptiveApi:
                 local["num_ctx"] = max(2048, min(262144, int(values["num_ctx"])))
             except (TypeError, ValueError):
                 pass
+        if "code_model" in values:   # 2.9.12 코딩 담당(roles.code). 비우면 코드 작업도 보통 라우팅
+            model = str(values.get("code_model") or "").strip()
+            if model and not local_ai.valid_model_name(model):
+                return {"ok": False, "error": "코딩 모델 이름이 올바르지 않습니다."}
+            roles = {k: v for k, v in (local.get("roles") or {}).items() if k != "code"}
+            local["roles"] = {**roles, **({"code": model} if model else {})}
+        if values.get("think") in ("auto", "on", "off"):
+            local["think"] = values["think"]
+        if "keep_alive" in values:
+            value = str(values.get("keep_alive") or "").strip()
+            if not adaptive_engine.KEEP_ALIVE_RE.match(value):
+                return {"ok": False, "error": "모델을 남겨 둘 시간은 30m·2h·-1(계속)처럼 적으세요."}
+            local["keep_alive"] = value
         s["local"] = local
         if "enabled" in values:
             s["enabled"] = bool(values["enabled"])
@@ -312,7 +326,8 @@ class AdaptiveApi:
                 "ollama": {"running": bool(health.get("ok")), "installed": bool(local_setup.ollama_paths()) or bool(health.get("ok")),
                            "version": health.get("version") or "", "loopback": local_setup.is_loopback(s["local"].get("endpoint"))},
                 "platform": sys.platform, "gate": adaptive_gate.ENABLED, "installed": installed,
-                "adaptive": {"enabled": s["enabled"], "policy": s["policy"], "default_model": s["local"].get("default_model") or ""},
+                "adaptive": {"enabled": s["enabled"], "policy": s["policy"], "default_model": s["local"].get("default_model") or "",
+                             "code_model": (s["local"].get("roles") or {}).get("code") or ""},
                 "task": getattr(self, "_local_setup_task", None)}
 
     def local_setup_start(self, model, enable=True):
@@ -375,16 +390,19 @@ class AdaptiveApi:
                 step("model", "done", {"message": f"{model}을(를) 받았습니다."})
             gate = self._setup_gate_model(rt, model, step, cancel)
             rt.forget()
+            coding = local_setup.is_coding(model)   # 2.9.12: 코딩 모델은 기본 모델을 바꾸지 않고 코딩 담당으로
             with self._lock:
                 s = self._adaptive()
-                roles = {**(s["local"].get("roles") or {}), **({"gate": gate} if gate else {})}
-                s["local"] = {**s["local"], "default_model": model, "roles": roles}
+                roles = {**(s["local"].get("roles") or {}), **({"gate": gate} if gate else {}), **({"code": model} if coding else {})}
+                s["local"] = {**s["local"], "roles": roles, **({} if coding else {"default_model": model})}
                 if enable:
                     s["enabled"] = True
                 self._config["adaptive"] = s
                 storage.save_config(self._config)
-            step("settings", "done", {"message": "기본 로컬 모델로 정했습니다." + (" 자동 선택을 켰습니다." if enable else "")})
-            self._push({"type": "adaptive", "kind": "setup_done", "model": model, "enabled": enable, "app": self.get_state()})
+            done = ("코딩 담당 모델로 정했습니다(PO 모드의 코드 작업과 Code 화면)." if coding else "기본 로컬 모델로 정했습니다.")
+            step("settings", "done", {"message": done + (" PO 모드를 켰습니다." if enable else "")})
+            self._push({"type": "adaptive", "kind": "setup_done", "model": model, "enabled": enable, "coding": coding,
+                        "app": self.get_state()})
         except local_setup.SetupError as e:
             self._push({"type": "adaptive", "kind": "setup_error", "model": model, "error": str(e), "error_kind": e.kind,
                         **{k: v for k, v in e.extra.items() if k in ("url", "command")}})
@@ -572,6 +590,6 @@ class AdaptiveApi:
 def describe_model(model):
     """대화·노트에 남길 모델 이름."""
     if model == "auto":
-        return "자동 선택"
+        return "PO 모드"
     local = adaptive_engine.local_model_of(model)
     return f"로컬 {local}" if local else api.model_label(model)

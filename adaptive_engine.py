@@ -44,7 +44,10 @@ DEFAULTS = {
     #   모두 있으면 요청마다 손익분기(adaptive_cost)로 경량·상담·프런티어 중 싼 쪽을 고른다. 없으면 크레딧 기준, 그것도 없으면 규칙만.
     "tiered": False, "prompt_cache": True, "prices": {},
     "local": {"endpoint": local_ai.DEFAULT_ENDPOINT, "allow_remote": False, "default_model": "", "num_ctx": 8192, "speed": {},
-              "roles": {}},   # 2.7 roles: {"gate": 판정 모델} — 간편 설정이 정한다
+              "roles": {}, "think": "auto", "keep_alive": "30m"},
+    # 2.7 roles: {"gate": 판정 모델, "code": 2.9.12 코딩 담당 모델} — 간편 설정이 정한다
+    # 2.9.12 think: auto(단계·JSON은 생각 끔, 어려운 대화만 생각) | on | off — 생각 모델이 단계마다 길게 생각해 쓸 수 없게 느렸다
+    # 2.9.12 keep_alive: 모델을 메모리에 남겨 둘 시간(Ollama 기본 5분이면 잠깐 쉬어도 다시 불러온다)
     "cloud_model": "", "budget": {"weekly_calls": 0, "weekly_credits": 0}, "max_cost_per_request": 0, "latency": "normal",
     "privacy": {"sensitive_local_only": False, "attachments_to_cloud": True}, "local_only_tools": "allow",
     "manual_fallback": False, "show_badge": True,
@@ -96,6 +99,10 @@ def settings(config):
     out["tiered"] = bool(out.get("tiered"))
     out["prompt_cache"] = bool(out.get("prompt_cache"))
     out["prices"] = out["prices"] if isinstance(out.get("prices"), dict) else {}
+    if out["local"].get("think") not in ("auto", "on", "off"):
+        out["local"]["think"] = "auto"
+    if not isinstance(out["local"].get("roles"), dict):
+        out["local"]["roles"] = {}
     return out
 
 
@@ -129,6 +136,16 @@ CTX_OUT_RESERVE = 2048        # 답을 쓸 자리(토큰)
 CTX_IMAGE_TOKENS = 1300       # 이미지 하나(화면 캡처 1280px 기준, 넉넉히)
 CTX_KV_BYTES_PER_1K = 64 * 2**20   # local_ai.estimate_memory와 같은 어림: 문맥 1천 토큰당 약 64MB
 TRIM_MARKER = "\n\n…(이 로컬 모델의 문맥 한도 때문에 앞선 대화·작업 기록 {n}자를 생략했습니다)…\n\n"
+
+
+THINK_LEVEL_MODELS = ("gpt-oss",)     # 2.9.12 생각을 끌 수 없고 단계(low·medium·high)로 정하는 모델
+KEEP_ALIVE_RE = re.compile(r"^(-1|0|\d{1,4}[smh])$")
+
+
+def keep_alive_of(s):
+    """2.9.12 모델을 메모리에 남겨 둘 시간(Ollama keep_alive). 설정이 이상하면 30m."""
+    value = str((s.get("local") or {}).get("keep_alive") or "30m").strip()
+    return value if KEEP_ALIVE_RE.match(value) else "30m"
 
 
 def context_cap(base_ctx, model_max, kv_budget):
@@ -335,6 +352,8 @@ class AdaptiveEngine:
         self.last_usage = {}          # 마지막 Cloud 호출에서 서버가 알려 준 토큰 사용량(없으면 {})
         self._profile = None          # 손익분기 계산에 쓰는 토큰 분포(실측 평균, 실행마다 한 번 읽는다)
         self.frontier_session = list(frontier_session or [])[-6:]
+        self._task_text = ""          # 2.9.12 지금 요청의 사용자 글(코드 작업인지 볼 때)
+        self._coding_task = {}        # 사용자 글 → 코딩 작업인지(실행 하나에서 한 번만 분류)
 
     # ---- 도우미 ----
 
@@ -352,14 +371,37 @@ class AdaptiveEngine:
     def _rates(self):
         return ((self.config or {}).get("telemetry") or {}).get("rates") or {}
 
-    def _local(self, model, prompt, images, on_delta, json_format, num_ctx, tools=None):
+    def _think_for(self, model, purpose, a):
+        """2.9.12 생각(thinking) 단계: None이면 보내지 않는다(생각 모델이 아님). auto는 에이전트 단계·JSON·보조 호출에서 끄고,
+        어려운 대화에서만 켠다 — 작은 생각 모델(Qwen3.5 등)이 단계마다 수백~수천 토큰을 생각해 CPU에서 쓸 수 없게 느렸다.
+        gpt-oss처럼 생각을 끌 수 없는 모델은 단계(low·medium)로 정한다."""
+        try:
+            if not self.runtime.capabilities(model).get("thinking"):
+                return None
+        except Exception:
+            return None
+        mode = str(self.s["local"].get("think") or "auto")
+        want = mode == "on" or (mode == "auto" and purpose == "chat" and a.difficulty in ("hard", "critical"))
+        if model.split(":")[0].split("/")[-1] in THINK_LEVEL_MODELS:
+            return "medium" if want else "low"
+        return bool(want)
+
+    def _local(self, model, prompt, images, on_delta, json_format, num_ctx, tools=None, think=None):
         p = self.runtime.provider()
         req = local_ai.LocalRequest(model=model, prompt=prompt, images=list(images or []), timeout=600,
-                                    num_ctx=num_ctx, json_format=json_format, tools=tools or None)
+                                    num_ctx=num_ctx, json_format=json_format, tools=tools or None, think=think,
+                                    keep_alive=keep_alive_of(self.s))
         start = time.monotonic()
         try:
             try:
-                res = p.stream(req, on_delta, self.cancelled)
+                try:
+                    res = p.stream(req, on_delta, self.cancelled)
+                except local_ai.LocalAIError as e:
+                    # 2.9.12: 생각 옵션을 모르는 실행기(오래된 Ollama)·모델이면 빼고 한 번 더
+                    if req.think is None or "think" not in str(e).lower():
+                        raise
+                    req.think = None
+                    res = p.stream(req, on_delta, self.cancelled)
             except local_ai.LocalAIError as e:
                 # 2.8: 도구 호출을 못 하는 모델·실행기면 이 모델은 다음부터 예전처럼(JSON 글) 한다
                 if not tools or "tool" not in str(e).lower() or e.kind == "context":
@@ -488,6 +530,7 @@ class AdaptiveEngine:
         """cache_prefix: prompt의 앞부분 몇 글자가 호출마다 같은지(에이전트 단계의 지시·도구·대화). 프롬프트 캐싱을 켰을 때만 쓴다."""
         started = time.monotonic()
         self._cache_prefix = int(cache_prefix or 0)
+        self._task_text = str(task_text or "")[:4000]
         a = router.analyze(prompt, task_text, purpose, images=bool(images), attachments=attachments, side_effects=side_effects)
         manual_local = local_model_of(self.mode)
         judge = None
@@ -567,12 +610,37 @@ class AdaptiveEngine:
             summaries.schedule(route.model, todo + local_history.recent_contents(prompt) + [task_text or "", text or ""])
         return text
 
+    def code_model(self):
+        """2.9.12 코딩 담당 로컬 모델(roles.code) 이름, 없으면 ""."""
+        return str((self.s["local"].get("roles") or {}).get("code") or "") if local_ai.SUPPORTED else ""
+
+    def _coding_request(self, a, purpose):
+        """코드 작업인지: Code 화면의 단계, 코딩으로 분류된 요청, 또는 목표가 코딩인 에이전트 단계."""
+        if purpose == "code_agent_step" or a.task == "coding":
+            return True
+        if purpose in ("agent_step", "agent_final", "agent_convert") and self._task_text:
+            hit = self._coding_task.get(self._task_text)
+            if hit is None:
+                try:
+                    hit = router.analyze(self._task_text, self._task_text, "chat").task == "coding"
+                except Exception:
+                    hit = False
+                self._coding_task = {self._task_text: hit}
+            return hit
+        return False
+
     def _route(self, a, purpose="chat"):
-        local, why_not = self.runtime.candidate(self.s["local"].get("default_model")) if local_ai.SUPPORTED else (None, "")
         cloud = None
         if self.cloud_available and self.cloud_model:
             cloud = router.Candidate(provider="cloud", model=self.cloud_model,
                                      cost=cloud_cost(self.cloud_model, a.est_tokens, self._rates()))
+        coder = self.code_model()
+        if coder and self._coding_request(a, purpose):     # 2.9.12: 코드 작업은 코딩 담당 모델이
+            cand, _why = self.runtime.candidate(coder)
+            route = router.route_coding(a, self.s["policy"], cand, cloud, self.s, router.load_stats(), self._budget_state())
+            if route is not None:
+                return route
+        local, why_not = self.runtime.candidate(self.s["local"].get("default_model")) if local_ai.SUPPORTED else (None, "")
         route = router.route(a, self.s["policy"], local, cloud, self.s, router.load_stats(), self._budget_state())
         light = router.Candidate(provider="cloud", model=self.light_model, cost=cloud_cost(self.light_model, a.est_tokens, self._rates())) \
             if self.light_model else None
@@ -641,7 +709,8 @@ class AdaptiveEngine:
             try:
                 num_ctx, sent = self._fit_context(route.model, attempt_prompt, images, route_ctx, record, squeeze)
                 tools = self._step_tools(route.model, purpose, sent)
-                res = self._local(route.model, sent, images, on_delta, json_format and not tools, num_ctx, tools)
+                res = self._local(route.model, sent, images, on_delta, json_format and not tools, num_ctx, tools,
+                                  self._think_for(route.model, purpose, a))
                 if tools and res.tool_calls:
                     action = local_tools.to_action(res.tool_calls, {t["function"]["name"] for t in tools})
                     if action:
