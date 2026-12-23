@@ -70,7 +70,7 @@ function labDraw() {
   if (!panel || PAGE.id !== "lab") return;
   const st = LAB.state;
   const list = h("nav", { class: "lab-list", "aria-label": "실험 목록" },
-    h("button", { class: "btn primary lab-new", onclick: () => labEditExperiment(null) }, "+ 새 실험"),
+    h("button", { class: "btn primary lab-new", onclick: () => labNewExperiment() }, "+ 새 실험"),
     st.experiments.length ? null : h("p", { class: "muted" }, "아직 실험이 없습니다."),
     ...st.experiments.map((e) => h("button", {
       class: "lab-exp" + (e.id === LAB.expId ? " active" : ""), "aria-current": e.id === LAB.expId ? "true" : null,
@@ -80,18 +80,19 @@ function labDraw() {
   if (!LAB.exp) {
     detail.append(pageIntro("POSCHAT Lab", "실험 조건·코드 버전·실행 환경·결과를 함께 기록하고, 여러 실행(Run)을 비교하고, AI에게 해석을 묻습니다. " +
       "명령·Python 스크립트·Jupyter 노트북을 승인 뒤 실행하거나, 밖에서 만든 결과 파일(CSV·JSON·로그·그림)을 가져옵니다.",
-    h("button", { class: "btn primary", onclick: () => labEditExperiment(null) }, "첫 실험 만들기")));
+    h("button", { class: "btn primary", onclick: () => labNewExperiment() }, "첫 실험 만들기")),
+    labStepsCard(null));
   } else {
     const e = LAB.exp;
     detail.append(
       h("div", { class: "lab-head" },
         h("div", { class: "lab-title" }, h("h1", {}, e.name), h("small", { class: "muted" }, `${e.id}${e.project ? " · " + e.project : ""}`)),
         h("div", { class: "row wrap" },
-          h("button", { class: "btn primary", onclick: () => labRunDialog() }, "실행"),
+          h("button", { class: "btn primary lab-run-btn", title: "지금 실행 설정으로 실행(파라미터는 실행 전에 바꿀 수 있음)", onclick: () => labRunDialog() }, "▶ 실행"),
           h("button", { class: "btn", onclick: () => labImportDialog() }, "결과 가져오기"),
-          h("button", { class: "btn", onclick: () => labEditExperiment(e) }, "고치기"),
+          h("button", { class: "btn", onclick: () => labEditExperiment(e) }, "이름·설명"),
           h("button", { class: "btn danger", onclick: () => labDeleteExperiment(e) }, "지우기"))),
-      e.description ? h("p", { class: "lab-desc" }, e.description) : null,
+      e.description ? h("p", { class: "lab-desc" }, e.description) : "",   // 2.9.10: append(null)은 'null' 글자를 넣는다
       h("div", { class: "hub-tabs", role: "tablist", "aria-label": "실험 화면" }, ...LAB_TABS.map(([id, label]) => h("button", {
         class: "hub-tab" + (LAB.tab === id ? " active" : ""), role: "tab", "aria-selected": String(LAB.tab === id), id: `lab-tab-${id}`,
         onclick: () => { LAB.tab = id; labDraw(); },
@@ -113,7 +114,7 @@ function labTab() {
 
 function labOverviewTab() {
   const runs = [...LAB.exp.runs].reverse();
-  if (!runs.length) return h("div", { class: "po-card" }, h("p", {}, "아직 Run이 없습니다. '실행'으로 실험을 돌리거나 '결과 가져오기'로 밖에서 만든 결과를 남기세요."));
+  if (!runs.length) return labStepsCard(LAB.exp);
   const metricNames = [...new Set(runs.flatMap((r) => Object.keys(r.metrics || {})))].slice(0, 4);
   const sel = LAB.selected;
   const table = h("table", { class: "lab-table" },
@@ -140,6 +141,85 @@ function labOverviewTab() {
       h("button", { class: "btn small", onclick: () => { LAB.tab = "chart"; labDraw(); } }, "그래프"),
       h("button", { class: "btn small", onclick: () => labAsk("summary") }, "AI: 결과 요약")),
     h("div", { class: "lab-table-wrap" }, table));
+}
+
+/* 2.9.10: 처음 쓰는 사람을 위한 순서 안내(① 파일 고르기 → ② 실행 → ③ 결과 보기) */
+function labStepsCard(e) {
+  const s = (e && e.settings) || {};
+  const ready = !!(s.script || s.command);
+  const ws = LAB.state && LAB.state.workspace;
+  const step = (n, done, title, body, action) => h("li", { class: "lab-step" + (done ? " done" : "") },
+    h("span", { class: "lab-step-n", "aria-hidden": "true" }, done ? "✓" : String(n)),
+    h("div", {}, h("strong", {}, title), h("p", { class: "muted" }, body), action || null));
+  return h("div", { class: "po-card lab-steps" }, h("h3", {}, "이렇게 씁니다"),
+    h("ol", {},
+      step(1, !!ws, "작업 폴더 고르기", ws ? `지금 작업 폴더: ${ws}` : "실행할 코드가 있는 폴더를 고르세요.",
+        ws ? null : h("button", { class: "btn small", onclick: async () => { await chooseWorkspace(); await labRender(LAB.panel); } }, "작업 폴더 고르기")),
+      step(2, ready, "실행할 파일 고르기", ready ? `${s.script || s.command}` : "작업 폴더의 .py·.ipynb를 고르면 파라미터(argparse 인자)를 알아서 채웁니다.",
+        e ? (ready ? null : h("button", { class: "btn small", onclick: () => { LAB.tab = "setup"; labDraw(); } }, "실행 설정 열기"))
+          : h("button", { class: "btn small primary", disabled: !ws, onclick: () => labNewExperiment() }, "새 실험 만들기")),
+      step(3, false, "▶ 실행", "승인 창에서 명령을 확인하고 실행합니다. Python이 없거나 패키지가 빠졌으면 실행 전에 알아서 설치합니다.",
+        e && ready ? h("button", { class: "btn small primary", onclick: () => labRunDialog() }, "▶ 실행") : null),
+      step(4, false, "결과 보기", "결과 파일·지표·그래프로 확인하고, 여러 번 실행한 것을 비교하거나 AI에게 해석을 묻습니다.")));
+}
+
+/* 2.9.10: 새 실험 = 실행할 파일 고르기까지 한 번에(이름은 파일 이름으로, 파라미터는 argparse 인자로) */
+async function labNewExperiment() {
+  const ws = LAB.state && LAB.state.workspace;
+  const scripts = ws ? (((await labCall(api().lab_scripts())) || {}).files || []) : [];
+  let autoName = true;
+  const name = h("input", { type: "text", "aria-label": "실험 이름", maxlength: 200, placeholder: "예: 학습률 비교",
+    oninput: () => { autoName = !name.value; } });
+  const file = h("select", { "aria-label": "실행할 파일" },
+    h("option", { value: "" }, scripts.length ? "실행할 파일 고르기…" : "(작업 폴더에 .py·.ipynb가 없습니다)"),
+    ...scripts.map((f) => h("option", { value: f.rel }, `${f.rel}${f.kind === "notebook" ? " (노트북)" : ""}`)),
+    h("option", { value: "__command" }, "명령 직접 입력…"));
+  const command = h("input", { type: "text", class: "code-input", placeholder: "예: python sim.py --bits {bits}", "aria-label": "명령 틀" });
+  const cmdField = h("div", { class: "field", hidden: true }, h("label", {}, "명령"), command,
+    h("small", {}, "{이름} 자리에 파라미터 값이 들어갑니다."));
+  let params = labParamRows({});
+  const paramsField = h("div", { class: "field" }, h("label", {}, "파라미터"), params);
+  const hint = h("small", { class: "muted lab-new-hint" });
+  const desc = h("textarea", { rows: 2, "aria-label": "설명", maxlength: 5000, placeholder: "목표·가설(선택)" });
+  file.addEventListener("change", () => {
+    const f = scripts.find((x) => x.rel === file.value);
+    cmdField.hidden = file.value !== "__command";
+    const fresh = labParamRows({});
+    paramsField.replaceChild(fresh, params);
+    params = fresh;
+    const n = f && f.kind === "python" ? params.merge(f.params) : 0;
+    hint.textContent = f ? (n ? `스크립트의 인자 ${n}개를 파라미터로 채웠습니다(기본값). 바꿀 값만 고치세요.`
+      : f.kind === "notebook" ? "노트북은 파라미터를 환경 변수 POSCHAT_PARAM_<이름>으로 받습니다." : "스크립트에서 argparse 인자를 찾지 못했습니다. 파라미터 없이 실행해도 됩니다.") : "";
+    if (f && autoName) name.value = f.rel.split("/").pop().replace(/\.(py|ipynb)$/i, "");
+  });
+  const settings = () => {
+    const f = scripts.find((x) => x.rel === file.value);
+    if (f) return { kind: f.kind, script: f.rel, params: params.read(), outputs: [], timeout: 600 };
+    if (file.value === "__command" && command.value.trim()) return { kind: "command", command: command.value.trim(), params: params.read(), outputs: [], timeout: 600 };
+    return null;
+  };
+  const create = async (close, runNow) => {
+    const s = settings();
+    if (runNow && !s) return toast("실행할 파일을 고르세요");
+    const res = await labCall(api().lab_experiment_save({ name: name.value || (s && (s.script || "").split("/").pop()) || "새 실험",
+      description: desc.value, ...(s ? { settings: s } : {}) }));
+    if (!res) return;
+    close(true);
+    LAB.expId = res.experiment.id;
+    LAB.tab = s ? "overview" : "setup";
+    await labRender(LAB.panel);
+    if (runNow) labRunDialog(res.experiment.settings, true);
+  };
+  modal({
+    title: "새 실험", wide: true,
+    body: h("div", { class: "lab-form" },
+      ws ? null : h("p", { class: "code-warn" }, "작업 폴더가 없습니다. 사이드바 아래 '작업 폴더'에서 코드가 있는 폴더를 먼저 고르세요."),
+      h("div", { class: "field" }, h("label", {}, "실행할 파일"), file, hint), cmdField, paramsField,
+      h("div", { class: "field" }, h("label", {}, "실험 이름"), name),
+      h("div", { class: "field" }, h("label", {}, "설명(선택)"), desc)),
+    buttons: [{ label: "취소", value: null }, { label: "만들기", action: (close) => create(close, false) },
+      { label: "만들고 ▶ 실행", class: "primary", action: (close) => create(close, true) }],
+  });
 }
 
 async function labStop(r) {
@@ -258,8 +338,9 @@ function labSettingsForm(base) {
   sync();
   const env = LAB.env;
   const envLine = env ? h("p", { class: "muted lab-env-line" },
-    `Python: ${env.python ? `${env.python_version || "?"} (${env.python})` : "찾지 못함"} · Jupyter(nbconvert): ${env.notebook ? "있음" : "없음"} · ` +
-    `Git: ${env.git ? "있음" : "없음"} · NVIDIA GPU 도구: ${env.nvidia_smi ? "있음" : "없음"} — 없는 도구는 설치하지 않습니다.`) : null;
+    `Python: ${env.python ? `${env.python_version || "?"} (${env.python})` : env.python_auto ? "없음 — 처음 실행할 때 POSCHAT 전용 Python을 받습니다(약 25MB)" : "찾지 못함"} · ` +
+    `Jupyter(nbconvert): ${env.notebook ? "있음" : "없음(노트북을 실행할 때 설치)"} · Git: ${env.git ? "있음" : "없음"} · NVIDIA GPU 도구: ${env.nvidia_smi ? "있음" : "없음"}. ` +
+    "스크립트가 쓰는 패키지가 없으면 실행 전에 설치합니다.") : null;
   const form = h("div", { class: "lab-form" },
     h("div", { class: "field" }, h("label", {}, "실행 방식"), kind), cmdField, scriptField,
     h("div", { class: "field" }, h("label", {}, "파라미터"), params),
@@ -290,14 +371,27 @@ function labSetupTab() {
       h("button", { class: "btn primary", onclick: () => labRunDialog(form.read()) }, "이 설정으로 실행")));
 }
 
-async function labRunDialog(spec) {
+async function labRunDialog(spec, ready = false) {
   const e = LAB.exp;
-  if (!spec) {
-    const form = labSettingsForm(e.settings);
-    const ok = await new Promise((resolve) => modal({ title: "실행할 설정", wide: true, body: form,
-      buttons: [{ label: "취소", value: null }, { label: "다음", class: "primary", action: (close) => { spec = form.read(); close(true); } }], onClose: resolve }));
+  const saved = e.settings || {};
+  if (!spec && !(saved.script || saved.command)) {   // 아직 실행할 파일이 없다: 설정 탭으로
+    LAB.tab = "setup";
+    labDraw();
+    return toast("먼저 실행할 파일을 고르세요");
+  }
+  if (!spec || !ready) {
+    // 2.9.10: 저장된 설정이 있으면 파라미터만 묻는다(설정 전체는 '실행 설정' 탭에서)
+    const base = { ...saved, ...(spec || {}) };
+    const params = labParamRows(base.params || {});
+    const ok = await new Promise((resolve) => modal({ title: "실행할 설정", wide: true,
+      body: h("div", { class: "lab-form" },
+        h("p", {}, h("strong", {}, base.script || base.command), h("span", { class: "muted" }, ` · ${LAB_KIND[base.kind] || base.kind}`)),
+        h("div", { class: "field" }, h("label", {}, "파라미터(이번 실행에 쓸 값)"), params),
+        h("button", { class: "link-btn", onclick: () => { document.querySelector(".modal-foot button")?.click(); LAB.tab = "setup"; labDraw(); } }, "실행 설정 전체 고치기")),
+      buttons: [{ label: "취소", value: null }, { label: "다음", class: "primary", action: (close) => { spec = { ...base, params: params.read() }; close(true); } }], onClose: resolve }));
     if (!ok) return;
   }
+  toast("실행을 준비하는 중… (처음이면 Python·패키지를 확인합니다)");
   const check = await labCall(api().lab_run_check(e.id, spec));
   if (!check) return;
   const name = h("input", { type: "text", class: "code-input", placeholder: "Run 이름(선택)", "aria-label": "Run 이름" });
@@ -309,6 +403,8 @@ async function labRunDialog(spec) {
     h("p", { class: "muted" }, `셸: ${check.shell} · 제한 시간 ${check.timeout}초${check.inputs.length ? " · 입력 파일: " + check.inputs.join(", ") : ""}` +
       (check.outputs.length ? ` · 결과 파일: ${check.outputs.join(", ")}` : "")),
     check.network ? h("p", { class: "code-warn" }, "이 명령은 인터넷(네트워크)을 쓸 수 있습니다.") : null,
+    (check.install || []).length ? h("p", { class: "lab-install" }, `실행 전에 설치할 패키지(PyPI): ${check.install.join(", ")}`) : null,
+    (check.install_skipped || []).length ? h("p", { class: "muted" }, `자동으로 설치하지 않는 것: ${check.install_skipped.join("; ")}`) : null,
     check.dangers.length ? h("div", { class: "code-warn" }, h("strong", {}, "위험할 수 있는 동작"), h("ul", {}, ...check.dangers.map((d) => h("li", {}, d)))) : null,
     h("p", { class: "muted" }, "실행 직전의 Git 커밋·가지·커밋하지 않은 변경(패치 사본)과 실행 환경(OS·Python·패키지 목록·GPU)을 기록합니다. " +
       "작업 폴더는 시작 위치일 뿐 보안 격리가 아닙니다. API 키 같은 비밀 환경 변수는 넘기지 않고, 출력에 보이는 비밀은 가립니다."),
@@ -389,12 +485,17 @@ function labRunTab() {
       r.status === "running" ? h("button", { class: "btn small", onclick: () => labStop(r) }, "멈춤") : null,
       h("button", { class: "btn small", onclick: () => labRename(r) }, "이름 바꾸기"),
       r.status !== "running" ? h("button", { class: "btn small danger", onclick: () => labDeleteRun(r) }, "기록 지우기") : null),
+    labFailBox(r),
+    r.status === "running" || r.status === "failed" || r.status === "interrupted" || r.status === "cancelled"
+      ? sec(r.status === "running" ? "출력(실시간)" : "출력 끝부분", h("pre", { class: "lab-pre lab-log", id: "lab-log", "aria-live": "off" }, live || r.log_tail || "(출력 없음)")) : null,
     sec("실행", kv([["상태", `${r.status_label}${r.exit_code != null ? ` · 종료 코드 ${r.exit_code}` : ""}`],
       ["출처", { poschat: "POSCHAT에서 실행", import: "밖에서 만든 결과 가져옴", code: "Code 실행 패널 기록" }[r.source] || r.source],
       ["시작·끝", `${labTime(r.started)} → ${labTime(r.ended)} (${labDur(r.seconds)})`],
       r.command ? ["명령", h("code", { class: "lab-code" }, r.command)] : null,
       r.command_template ? ["명령 틀", h("code", { class: "lab-code" }, r.command_template)] : null,
       ["파라미터", labParams(r.params) || "없음"], r.cwd ? ["작업 폴더", r.cwd] : null])),
+    h("details", { class: "lab-sec lab-repro", open: !!LAB.reproOpen, ontoggle: (ev) => { LAB.reproOpen = ev.target.open; } },
+      h("summary", {}, "재현성 기록 (코드 버전·실행 환경)"),
     sec("코드 버전", code.repo ? kv([["커밋", h("code", {}, code.commit || "—")], ["가지", code.branch || "—"],
       code.remote ? ["원격", code.remote] : null,
       ["커밋하지 않은 변경", code.dirty ? h("span", { class: "code-warn" }, `있음 ${code.changed_count}개 — 재현하려면 패치 사본이 필요합니다`) : "없음"],
@@ -411,7 +512,7 @@ function labRunTab() {
       ["패키지", env.packages ? h("details", {}, h("summary", {}, `${env.packages.length}개 (pip freeze)`), h("pre", { class: "lab-pre" }, env.packages.join("\n"))) : "기록 없음"],
       ["GPU", (env.gpus || []).length ? env.gpus.join("; ") : "없음(또는 nvidia-smi 없음)"], env.cuda ? ["CUDA(드라이버)", env.cuda] : null,
       ["환경 변수", Object.keys(env.variables || {}).length ? h("details", {}, h("summary", {}, `${Object.keys(env.variables).length}개(비밀 이름 제외)`),
-        h("pre", { class: "lab-pre" }, Object.entries(env.variables).map(([k, v]) => `${k}=${v}`).join("\n"))) : "없음"]]) : h("p", { class: "muted" }, "기록 없음")),
+        h("pre", { class: "lab-pre" }, Object.entries(env.variables).map(([k, v]) => `${k}=${v}`).join("\n"))) : "없음"]]) : h("p", { class: "muted" }, "기록 없음"))),
     sec("결과 파일", (r.outputs || []).length ? h("ul", { class: "lab-outputs" }, ...r.outputs.map((o, i) => h("li", {},
       h("span", { title: o.abs || o.path }, o.path), h("small", { class: "muted" }, ` ${o.kind} · ${fmtSize(o.size)}`),
       h("button", { class: "btn small", onclick: () => labPreview(r, i) }, o.kind === "image" ? "보기" : "미리 보기·지표 뽑기")))) : h("p", { class: "muted" }, "붙은 결과 파일이 없습니다.")),
@@ -425,7 +526,42 @@ function labRunTab() {
     sec("메모", notes, h("button", { class: "btn small", onclick: async () => {
       if (await labCall(api().lab_run_update(r.id, { notes: notes.value }))) { toast("메모를 저장했습니다"); await labLoad(LAB.exp.id); }
     } }, "메모 저장")),
-    sec(r.status === "running" ? "출력(실시간)" : "출력 끝부분", h("pre", { class: "lab-pre lab-log", id: "lab-log", "aria-live": "off" }, live || r.log_tail || "(출력 없음)")));
+    r.status === "running" || r.status === "failed" || r.status === "interrupted" || r.status === "cancelled" ? null
+      : sec("출력 끝부분", h("pre", { class: "lab-pre lab-log", id: "lab-log", "aria-live": "off" }, r.log_tail || "(출력 없음)")));
+}
+
+/* 2.9.10: 실패한 Run — 무엇이 문제인지 한 줄로, 그리고 바로 할 수 있는 일 */
+function labFailHint(r) {
+  const log = `${r.log_tail || ""}\n${r.notes || ""}`;
+  let m;
+  if ((m = log.match(/unrecognized arguments: (.+)/))) {
+    return ["스크립트가 받지 않는 파라미터가 있습니다", `넘긴 값: ${m[1].trim()}. 실행 설정에서 그 파라미터를 빼거나, 스크립트에 argparse 인자(--이름)를 더하세요. 파일을 다시 고르면 스크립트의 인자로 파라미터를 채웁니다.`];
+  }
+  if ((m = log.match(/No module named ['"]?([A-Za-z0-9_.]+)/))) {
+    const why = (log.match(/(자동 설치하지 않음[^\n]*|[^\n]*설치에 실패했습니다[^\n]*)/) || [])[1];
+    return [`'${m[1]}' 패키지가 없습니다`, why ? `자동 설치를 시도했지만 실패했습니다: ${why}` : "자동 설치로 해결하지 못했습니다. 패키지 이름이 모듈 이름과 다를 수 있습니다(예: cv2 → opencv-python). 터미널에서 직접 설치한 뒤 다시 실행하세요."];
+  }
+  if (/설치에 실패했습니다/.test(log)) return ["필요한 패키지를 설치하지 못했습니다", "인터넷 연결을 확인하고 다시 실행하세요. 아래 메모에 pip가 남긴 까닭이 있습니다."];
+  if ((m = log.match(/FileNotFoundError:[^\n]*['"]([^'"\n]+)['"]/))) {
+    return ["파일을 찾지 못했습니다", `'${m[1]}' — 상대 경로는 작업 폴더(${r.cwd || "작업 폴더"}) 기준입니다. 파일 위치나 경로를 확인하세요.`];
+  }
+  if (/CUDA out of memory|OutOfMemoryError|MemoryError/.test(log)) return ["메모리가 부족합니다", "배치 크기·데이터 크기를 줄이거나 더 작은 모델로 다시 실행하세요."];
+  if ((m = log.match(/(SyntaxError|IndentationError)[^\n]*/))) return ["코드에 문법 오류가 있습니다", `${m[0]} — 스크립트를 고친 뒤 다시 실행하세요.`];
+  if (/제한 시간이 지나/.test(log)) return ["제한 시간이 지나 멈췄습니다", "실행 설정의 '제한 시간(초)'을 늘리고 다시 실행하세요."];
+  if (/PermissionError/.test(log)) return ["파일 권한이 없습니다", "다른 프로그램이 파일을 열고 있거나 쓸 수 없는 폴더입니다."];
+  if ((m = log.match(/^(\w+(?:Error|Exception)): ?(.*)$/m))) return [`실행 중 오류: ${m[1]}`, m[2] || "아래 출력 끝부분을 확인하세요."];
+  return null;
+}
+
+function labFailBox(r) {
+  if (!["failed", "interrupted"].includes(r.status)) return null;
+  const hint = labFailHint(r) || ["실행이 실패했습니다", "아래 출력 끝부분에서 까닭을 확인하세요."];
+  return h("div", { class: "lab-fail", role: "alert" },
+    h("strong", {}, hint[0]), h("p", {}, hint[1]),
+    h("div", { class: "row wrap" },
+      r.command_template ? h("button", { class: "btn small primary", onclick: () => labRerun(r) }, "다시 실행") : null,
+      h("button", { class: "btn small", onclick: () => { LAB.tab = "setup"; labDraw(); } }, "실행 설정 고치기"),
+      h("button", { class: "btn small", onclick: () => { LAB.selected.clear(); LAB.selected.add(r.id); labAsk("anomaly"); } }, "AI에게 원인 묻기")));
 }
 
 function labSource(s) {

@@ -661,6 +661,25 @@ class RoomFlowTests(unittest.TestCase):
         self.assertFalse(self.bridge.room_action(rid, "run_here")["ok"])   # 2.9.5: 기기 넘겨받기가 없다(각자 자기 기기)
         self.assertFalse(self.bridge.room_action(rid, "explode")["ok"])
 
+    def test_late_invite_tells_everyone_history_is_visible(self):
+        """2.9.10 (사용자 결정 a): 나중에 초대해도 지난 기록을 보여 주고, 그 사실을 공간에 알린다."""
+        import rooms
+        import storage
+        self.auth("logout", "")
+        self.auth("signup", "c@example.com")
+        self.auth("logout", "")
+        rid, host_thread, member_thread, hub = self.make_room()
+        r = self.bridge.room_invite(rid, "c@example.com")
+        self.assertTrue(r["ok"], r)
+        hub.sync()
+        notes = [m["content"] for m in storage.load_thread(host_thread)["messages"] if m["role"] == "room"]
+        self.assertTrue(any("c@example.com님을 초대했습니다" in n and rooms.HISTORY_NOTE in n for n in notes), notes)
+        self.as_("c@example.com")
+        hub.sync()
+        tid = [x for x in self.bridge.rooms_status()["rooms"] if x["id"] == rid][0]["thread_id"]
+        msgs = storage.load_thread(tid)["messages"]
+        self.assertIn("첫 요청", [m["content"] for m in msgs if m["role"] == "user"])   # 지난 기록도 받는다
+
     def test_strict_confirm_times_out(self):
         import main
         import storage

@@ -364,7 +364,13 @@ class UiSmokeTests(unittest.TestCase):
                 browser, page, errors = self.open(p, 390, 844)
                 try:
                     for button, name in (("#btn-research", "research"), ("#btn-auto", "automation")):
-                        page.evaluate("setCollapsed(false)")  # 휴대폰에서는 사이드바가 서랍이다
+                        # 휴대폰에서는 사이드바가 서랍이다. 앱이 막 켜지며 다시 닫을 수 있어 열린 것을 확인하고 누른다
+                        page.wait_for_function("typeof setCollapsed === 'function' && typeof S !== 'undefined' && !!S.config")
+                        for _ in range(10):
+                            page.evaluate("setCollapsed(false)")
+                            page.wait_for_timeout(200)
+                            if page.evaluate(f"!document.querySelector('{button}').closest('[inert]')"):
+                                break
                         page.click(button)
                         page.wait_for_selector("#tool-view .po-tabs")
                         self.assertTrue(page.evaluate("document.querySelector('#app').classList.contains('collapsed')"))
@@ -667,7 +673,7 @@ class UiSmokeTests(unittest.TestCase):
                     for want in ("POSCHAT", "Copyright © 2026 Beomjoon Kim", "GNU Affero General Public License v3.0 only"):
                         self.assertIn(want, text)
                     source = page.get_by_text("소스 코드 보기")
-                    page.wait_for_function("document.querySelector('.license-block a.btn').href.includes('/tree/')")
+                    page.wait_for_function(f"document.querySelector('.license-block a.btn').href.endsWith('/tree/v{APP_VERSION}')")
                     self.assertTrue(source.get_attribute("href").endswith(f"/tree/v{APP_VERSION}"))
                     self.shot(page, f"license-settings-{width}")
                     page.get_by_text("라이선스 보기").click()

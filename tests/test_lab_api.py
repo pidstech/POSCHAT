@@ -360,5 +360,65 @@ class ApiTests(unittest.TestCase):
         self.assertIn("설치하지 못했습니다", r["error"])
         self.assertIn("네트워크 없음", r["error"])
 
+    def test_packages_are_installed_before_the_run(self):
+        """2.9.10: 스크립트가 가져오는 패키지 중 없는 것을 실행 전에 한 번에 설치하고(승인 창에 보임) 실행한다."""
+        import py_packages
+
+        (self.ws / "deps.py").write_text("import os\nimport fakepkg_a\nfrom fakepkg_b import x\nprint('ran', os.environ.get('MPLBACKEND'))\n")
+        exp = self.experiment(script="deps.py", params={}, outputs=[], metric_spec=[])
+        calls = []
+        with patch.object(py_packages, "vet", return_value=(True, "")), \
+                patch.object(py_packages, "install", side_effect=lambda py, pkgs, log=None: calls.append(pkgs) or py):
+            check = self.ok(self.bridge.lab_run_check(exp["id"], {}))
+            self.assertEqual(check["install"], ["fakepkg-a", "fakepkg-b"])
+            started = self.ok(self.bridge.lab_run_start(exp["id"], {}, check["token"]))
+            rid = started["run"]["id"]
+            deadline = time.time() + 30
+            while time.time() < deadline and lab_store.get_run(rid)["status"] in ("queued", "running"):
+                time.sleep(0.1)
+        self.assertEqual(calls[0], ["fakepkg-a", "fakepkg-b"])   # 실행 전에 한 번에(뒤의 것은 실패 뒤 자동 설치)
+        run = lab_store.get_run(rid)
+        self.assertIn("실행 전에 패키지를 설치했습니다: fakepkg-a, fakepkg-b", run["notes"])
+        # 가짜 설치라 실제로는 없다: 실행은 'No module named'로 실패하고, 그 뒤 자동 설치가 한 번 더 시도된다
+        self.assertEqual(run["status"], "failed")
+
+    def test_install_failure_before_the_run_is_reported(self):
+        import py_packages
+
+        (self.ws / "deps2.py").write_text("import fakepkg_c\n")
+        exp = self.experiment(script="deps2.py", params={}, outputs=[], metric_spec=[])
+        with patch.object(py_packages, "vet", return_value=(True, "")), \
+                patch.object(py_packages, "install", side_effect=py_packages.InstallError("fakepkg-c 설치에 실패했습니다: 네트워크 없음")):
+            check = self.ok(self.bridge.lab_run_check(exp["id"], {}))
+            rid = self.ok(self.bridge.lab_run_start(exp["id"], {}, check["token"]))["run"]["id"]
+            deadline = time.time() + 10
+            while time.time() < deadline and lab_store.get_run(rid)["status"] in ("queued", "running"):
+                time.sleep(0.05)
+        run = lab_store.get_run(rid)
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("네트워크 없음", run["notes"])
+
+    def test_plots_do_not_open_windows(self):
+        env = self.bridge._lab_extra_env({}, "r1")
+        self.assertEqual(env.get("MPLBACKEND"), "Agg")
+
+    def test_python_is_downloaded_when_missing(self):
+        """2.9.10: 이 PC에 Python이 없으면 POSCHAT 전용 Python을 받아 쓴다."""
+        import py_runtime
+
+        exp = self.experiment(params={"lr": 0.1})
+        state = {"python": ""}
+        with patch.object(type(self.bridge), "_lab_python", lambda self_: state["python"]), \
+                patch.object(py_runtime, "ensure", side_effect=lambda progress=None: state.update(python=sys.executable) or sys.executable) as ens:
+            check = self.ok(self.bridge.lab_run_check(exp["id"], {}))
+        self.assertTrue(ens.called)
+        self.assertIn(sys.executable, check["command"])
+        with patch.object(type(self.bridge), "_lab_python", lambda self_: ""), \
+                patch.object(py_runtime, "ensure", side_effect=py_runtime.PyRuntimeError("이 PC에 맞는 Python을 자동으로 받을 수 없습니다.")):
+            r = self.bridge.lab_run_check(exp["id"], {})
+        self.assertFalse(r["ok"])
+        self.assertIn("자동으로 받을 수 없습니다", r["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

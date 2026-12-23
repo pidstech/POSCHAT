@@ -149,6 +149,11 @@ def interpreter():
         found = shutil.which(name)
         if found and "WindowsApps" not in found:  # Microsoft Store 안내용 가짜 python.exe
             return found
+    import py_runtime
+
+    runtime = py_runtime.installed()    # 2.9.10: Lab이 받아 둔 POSCHAT 전용 Python
+    if runtime:
+        return runtime
     raise ToolFailure("이 PC에서 Python을 찾지 못했습니다. python.org에서 설치하거나 연결·도구 → 에이전트 자동화에서 경로를 넣으세요.")
 
 
