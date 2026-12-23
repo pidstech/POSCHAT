@@ -77,7 +77,6 @@ const PAGE = { id: null, rendered: null };
 const PAGES = {
   research: { title: "연구 라이브러리", button: "#btn-research", render: (panel) => renderResearch(panel) },
   automation: { title: "에이전트 자동화", button: "#btn-auto", render: (panel) => renderAutomation(panel) },
-  plugins: { title: "플러그인", button: "#btn-plugins", render: (panel) => renderPlugins(panel) },
 };
 
 function pageOpen(id) {
@@ -1031,6 +1030,7 @@ function pluginSlash(p, item) {
 
 // 대화 입력창에 /플러그인:스킬을 넣고 채팅으로 돌아간다
 function usePluginSkill(command) {
+  if (HUB.modal) HUB.modal.close();   // 2.9.9: 연결·도구 창의 플러그인 탭에서 불렀으면 창을 닫고 채팅으로
   leaveViews();
   const input = $("#input");
   input.value = command + " ";
@@ -1206,7 +1206,8 @@ async function showPluginDetail(name) {
   const dlg = modal({ title: p.display_name, body, wide: true, buttons });
 }
 
-$("#btn-plugins").addEventListener("click", () => pageOpen("plugins"));
+// 2.9.9: 플러그인은 사이드바 대신 연결·도구 창의 탭(사용자 요청). 예전 이름(showHub("plugins"))으로 불러도 그 탭이 열린다
+HUB_TABS.push({ id: "plugins", label: "플러그인", render: (panel) => renderPlugins(panel) });
 
 $("#btn-research").addEventListener("click", () => pageOpen("research"));
 $("#btn-auto").addEventListener("click", () => pageOpen("automation"));

@@ -116,6 +116,45 @@ def _fill_template(template, params):
     return "".join(out)
 
 
+_ARG_RE = re.compile(r"""add_argument\(\s*(?:['"]-\w['"]\s*,\s*)?['"]--([A-Za-z_][\w-]*)['"]([^)]*)\)""", re.S)
+_DEFAULT_RE = re.compile(r"""default\s*=\s*("[^"]*"|'[^']*'|[-+]?[\d.eE+-]+|True|False|None)""")
+
+
+def script_params(path):
+    """2.9.9: Python 스크립트의 argparse 인자 --이름과 기본값(코드를 실행하지 않고 글자만 읽는다). 기본값이 없으면 빈 칸."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(2_000_000)
+    except OSError:
+        return {}
+    out = {}
+    for m in _ARG_RE.finditer(text):
+        name = m.group(1)
+        if name in ("help",) or name in out:
+            continue
+        d = _DEFAULT_RE.search(m.group(2) or "")
+        if "store_true" in (m.group(2) or "") or "store_false" in (m.group(2) or ""):
+            continue                         # 켜기·끄기 깃발은 값 파라미터가 아니다
+        value = ""
+        if d:
+            raw = d.group(1)
+            if raw[:1] in "\"'":
+                value = raw[1:-1]
+            elif raw in ("True", "False"):
+                value = raw == "True"
+            elif raw == "None":
+                value = ""
+            else:
+                try:
+                    value = int(raw) if re.fullmatch(r"[-+]?\d+", raw) else float(raw)
+                except ValueError:
+                    value = raw
+        out[name] = value
+        if len(out) >= 30:
+            break
+    return out
+
+
 def _clean_params(params):
     out = {}
     for k, v in (params or {}).items():
@@ -685,6 +724,32 @@ class LabApi:
             self._lab_picked.update(paths)
             return {"files": [{"path": p, "name": os.path.basename(p), "kind": lab_results.kind_of(p),
                                "size": os.path.getsize(p)} for p in paths]}
+        return self._lab_call(go)
+
+    def lab_scripts(self):
+        """2.9.9: 작업 폴더의 실행할 만한 파일(.py·.ipynb, 최근에 바뀐 순)과, Python 스크립트의 argparse 인자(기본값)."""
+        def go():
+            ws = self._workspace()
+            if not ws:
+                return {"files": []}
+            root = os.path.realpath(ws)
+            files = []
+            for rel, full in self._lab_walk(root):
+                ext = os.path.splitext(rel)[1].lower()
+                if ext not in (".py", ".ipynb"):
+                    continue
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                files.append({"rel": rel, "kind": "notebook" if ext == ".ipynb" else "python", "mtime": st.st_mtime,
+                              "size": st.st_size, "full": full})
+            files.sort(key=lambda f: f["mtime"], reverse=True)
+            files = files[:200]
+            for f in files:
+                full = f.pop("full")
+                f["params"] = script_params(full) if f["kind"] == "python" and f["size"] < 2_000_000 else {}
+            return {"files": files}
         return self._lab_call(go)
 
     def lab_scan(self):

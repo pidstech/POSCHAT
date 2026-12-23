@@ -687,7 +687,9 @@ class Agent:
         for i, m in enumerate(msgs):
             content = m["content"] if i >= len(msgs) - 2 else _truncate(m["content"], OLD_MESSAGE_CHARS)
             label = labels[m["role"]]
-            if m.get("room_from") and m["role"] == "user":       # 2.9.4 공용 작업 공간: 누가 말했는지
+            if m.get("room_from") and m["role"] == "user" and m.get("room_chat"):   # 2.9.9 사람끼리 나눈 대화
+                label = f"(참가자끼리 나눈 대화, 에이전트에게 한 요청 아님) {m['room_from']}"
+            elif m.get("room_from") and m["role"] == "user":       # 2.9.4 공용 작업 공간: 누가 말했는지
                 label = f"참가자 {m['room_from']}"
             elif m.get("room_from") and m["role"] == "assistant":   # 2.9.5: 다른 참가자의 에이전트 답
                 label = f"{m['room_from']}의 에이전트"

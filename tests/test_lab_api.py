@@ -225,6 +225,19 @@ class ApiTests(unittest.TestCase):
         r = self.bridge.lab_run_check(exp["id"], {"params": {"bad name": 1}})
         self.assertFalse(r["ok"])
 
+    def test_scripts_in_the_workspace_with_their_arguments(self):
+        """2.9.9: 실행할 파일 목록과 argparse 인자(기본값). 코드는 실행하지 않는다."""
+        (self.ws / "sim.py").write_text("import argparse\np = argparse.ArgumentParser()\n"
+                                        "p.add_argument('--bits', type=int, default=8)\np.add_argument('--mode', default='fast')\n"
+                                        "p.add_argument('--dry', action='store_true')\nraise SystemExit('실행되면 안 됨')\n")
+        (self.ws / "nb.ipynb").write_text("{}")
+        (self.ws / "data.csv").write_text("a\n1\n")
+        files = {f["rel"]: f for f in self.ok(self.bridge.lab_scripts())["files"]}
+        self.assertNotIn("data.csv", files)
+        self.assertEqual(files["sim.py"]["kind"], "python")
+        self.assertEqual(files["sim.py"]["params"], {"bits": 8, "mode": "fast"})
+        self.assertEqual(files["nb.ipynb"]["kind"], "notebook")
+
     def test_import_external_results_without_moving_them(self):
         exp = self.experiment(metric_spec=[{"file": "metrics.json", "key": "final.acc", "name": "acc"}])
         (self.ws / "results").mkdir()

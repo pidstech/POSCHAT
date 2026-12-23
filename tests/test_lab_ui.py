@@ -119,10 +119,13 @@ class LabUiTests(unittest.TestCase):
                 page.wait_for_selector(".lab-title h1:has-text('학습률 비교')")
                 # 실행 설정(새 실험은 설정 탭이 열린다)
                 page.wait_for_selector(".lab-form")
-                page.select_option(".lab-form select[aria-label='실행 방식']", "python")
+                # 2.9.9: 작업 폴더의 스크립트를 고르면 실행 방식과 argparse 인자(--lr)가 채워진다
+                page.wait_for_function("document.querySelectorAll('#lab-script-list option').length > 0")
                 page.fill(".lab-form input[aria-label='스크립트·노트북 경로']", "train.py")
-                page.click(".lab-form button:has-text('+ 파라미터')")
-                page.fill(".lab-form input[aria-label='파라미터 이름']", "lr")
+                page.dispatch_event(".lab-form input[aria-label='스크립트·노트북 경로']", "change")
+                page.wait_for_selector(".lab-script-hint:has-text('인자 1개')")
+                self.assertEqual(page.input_value(".lab-form select[aria-label='실행 방식']"), "python")
+                self.assertEqual(page.input_value(".lab-form input[aria-label='파라미터 이름']"), "lr")
                 page.fill(".lab-form input[aria-label='파라미터 값']", "0.1")
                 page.fill(".lab-form input[aria-label='결과 파일 패턴']", "out/*.csv")
                 page.click("button:has-text('설정 저장')")
@@ -152,8 +155,14 @@ class LabUiTests(unittest.TestCase):
                 self.run_once(page, 0.3)
                 page.wait_for_selector(".lab-sec:has(h3:has-text('지표')) td:has-text('acc')")
                 # 개요 → 두 Run 고르기 → 비교
-                page.click("#lab-tab-overview")
-                # 전체 시험 중 부하가 크면 두 번째 Run 줄이 늦게 그려진다: 두 줄이 될 때까지 기다린다
+                # Run이 끝난 알림으로 화면이 다시 그려지는 순간에 누르면 탭 클릭이 사라진다: 개요 표가 보일 때까지 다시 누른다
+                for _ in range(10):
+                    page.click("#lab-tab-overview")
+                    try:
+                        page.wait_for_function("document.querySelectorAll('.lab-table input[type=checkbox]').length === 2", timeout=3000)
+                        break
+                    except Exception:
+                        continue
                 page.wait_for_function("document.querySelectorAll('.lab-table input[type=checkbox]').length === 2", timeout=15000)
                 boxes = page.locator(".lab-table input[type=checkbox]")
                 self.assertEqual(boxes.count(), 2)
@@ -217,7 +226,13 @@ class LabUiTests(unittest.TestCase):
         with sync_playwright() as p:
             browser, page, errors = self.open(p, 390, 800)
             try:
-                page.click("#btn-expand")
+                # 휴대폰에서는 사이드바가 서랍이다. 앱이 막 켜지며 서랍을 다시 닫을 수 있어, 단추가 보일 때까지 연다
+                for _ in range(10):
+                    if page.evaluate("!document.querySelector('#btn-lab').closest('[inert]') && !document.querySelector('#app').classList.contains('collapsed')"):
+                        break
+                    if page.is_visible("#btn-expand"):
+                        page.click("#btn-expand")
+                    page.wait_for_timeout(500)
                 page.click("#btn-lab")
                 page.wait_for_selector(".lab-title h1")
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)

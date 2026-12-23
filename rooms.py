@@ -462,6 +462,8 @@ class RoomHub:
                 return False
             text = _clip(body.get("text")) + ("\n" + "\n".join(notes) if notes else "")
             if kind == "user":
+                if body.get("chat"):       # 2.9.9 사람끼리 나눈 일반 메시지
+                    extra["room_chat"] = True
                 msg = storage.make_message("user", text.strip(), room_from=sender, room_msg=m["id"], **extra)
             elif kind == "agent":
                 text = _clip(body.get("text"), MAX_ANSWER) + ("\n\n" + "\n".join(notes) if notes else "")
@@ -475,6 +477,11 @@ class RoomHub:
                 pass
             thread["messages"].append(msg)
             storage.save_thread(thread)
+        # 2.9.9: 다른 사람이 새로 보낸 일반 메시지는 화면에 알린다(지난 기록을 받아 올 때는 알리지 않는다)
+        if queue and kind == "user" and body.get("chat") and sender != self._me():
+            self.b._push({"type": "room_chat", "thread_id": tid, "from": sender,
+                          "title": (self.rooms.get(m["room"]) or {}).get("title") or "공용 작업 공간",
+                          "text": _clip(body.get("text"), 120)})
         # 2.9.5: 다른 사람의 메시지는 그 사람의 에이전트가 답한다(여기서는 기록만). 내 메시지는 보낸 기기(post)가 맡는다
         return True
 
@@ -804,8 +811,9 @@ class RoomHub:
 
     # ---- 화면에서 부르는 일 ----
 
-    def post(self, thread_id, text, attachment_ids=()):
-        """방에 메시지를 보낸다(파일·이미지 포함). 내 기기의 대화·폴더에는 바로 넣고, 이 기기에서 돌리는 방이면 에이전트에게도 넘긴다."""
+    def post(self, thread_id, text, attachment_ids=(), chat=False):
+        """방에 메시지를 보낸다(파일·이미지 포함). 내 기기의 대화·폴더에는 바로 넣고, 내 에이전트에게도 넘긴다.
+        2.9.9: chat=True면 사람끼리 나누는 일반 메시지 — 에이전트에게 넘기지 않는다(받는 쪽도 요청으로 다루지 않는다)."""
         self._check_owner()
         import account
         import attachments
@@ -864,7 +872,7 @@ class RoomHub:
                                 pass
                         raise RoomError(f"'{Path(failed[0]).name}'을(를) 공유 드라이브에 올리지 못했습니다: {reason}")
                     files, _ = self._refs(rid, d, saved, attach=False)
-            body = {"text": text, **({"files": files} if files else {})}
+            body = {"text": text, **({"files": files} if files else {}), **({"chat": True} if chat else {})}
             res = account.room_call(rid, "post", {"kind": "user", "body": e2e.room_seal(body, self.keys[rid], rid)})
         except (OSError, TypeError) as e:
             raise RoomError(f"파일을 읽지 못했습니다: {type(e).__name__}") from e
@@ -881,9 +889,15 @@ class RoomHub:
             msg = next((x for x in thread["messages"] if x.get("room_msg") == res.get("id")), None)   # 동기화가 먼저 넣었으면
             if msg is None:
                 extra = {"attachments": committed, "room_files": saved} if committed else {}
+                if chat:
+                    extra["room_chat"] = True
                 msg = storage.make_message("user", text, room_from=self._me(), room_msg=res.get("id"), **extra)
                 thread["messages"].append(msg)
                 storage.save_thread(thread)
+        if chat:                        # 2.9.9 사람끼리: 에이전트는 돌지 않는다
+            self.active = rid
+            self.wake()
+            return msg
         # 2.9.5: 내 메시지는 내 에이전트가(내 API 키로) 답한다
         self._enqueue(rid, self._me(), text, msg["id"], committed, saved)
         threading.Thread(target=self.run_pending, daemon=True).start()

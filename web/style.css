@@ -870,7 +870,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 /* 2.9.3 회원 베타: 대화 공유·우편함 */
 .mailbox-btn { position: relative; }
 .mail-badge { position: absolute; top: 2px; right: 2px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
-  background: var(--accent); color: var(--accent-text); font-size: 10px; line-height: 15px; text-align: center; font-weight: 600; }
+  background: #e5484d; color: #fff; font-size: 10px; line-height: 15px; text-align: center; font-weight: 600; }   /* 2.9.9 빨간 뱃지 */
 .mail-list { display: flex; flex-direction: column; gap: 10px; max-height: 55vh; overflow: auto; margin-bottom: 10px; }
 .mail-item { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .mail-head { font-size: 13px; color: var(--text-2); }
@@ -976,3 +976,10 @@ body.in-room #ws-chip, body.in-room #btn-share { display: none; }
 .mail-banner.room-banner { justify-content: flex-start; }
 .room-banner .room-banner-title { flex-basis: 100%; }
 .room-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-start; }
+
+/* 2.9.9 공용 작업 공간: 사람끼리 나누는 일반 메시지 */
+#room-chat-label { display: none; font-size: 12px; gap: 6px; margin-left: 4px; }
+body.in-room #room-chat-label { display: flex; }
+.room-chat-tag { color: var(--text-3); font-weight: 400; }
+.msg.user.room-chat .bubble { background: var(--hover); border: 1px dashed var(--border); }
+.toast-action { color: inherit; text-decoration: underline; margin-left: 6px; font-weight: 600; }

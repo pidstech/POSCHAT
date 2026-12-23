@@ -55,7 +55,6 @@ class BrowserAgentUiTests(unittest.TestCase):
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.add_init_script(self.init_script)
             page.goto(self.url)
-            page.wait_for_selector("#btn-browser", state="attached")  # 이 시험 환경(리눅스)에는 브라우저가 없어 숨겨진다
             page.wait_for_function("typeof renderBrowserBar === 'function'")
             try:
                 # 브라우저 막대를 연 상태(네이티브 뷰는 이 시험에 없다)

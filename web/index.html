@@ -30,9 +30,6 @@
       <button class="new-chat po-entry" id="btn-po" aria-label="PO노트" title="PO노트: 강의를 녹음해 받아 적고, 강의 자료와 함께 필기 노트를 만듭니다">
         <span data-icon="mic"></span><span class="sb-label">PO노트</span><span class="rec-dot" id="po-rec-dot" hidden></span>
       </button>
-      <button class="new-chat po-entry" id="btn-browser" aria-pressed="false" aria-label="브라우저" title="브라우저: 채팅 옆에 웹페이지를 열고, 보고 있는 페이지를 AI에게 묻거나 에이전트에게 조작을 맡깁니다">
-        <span data-icon="globe"></span><span class="sb-label">브라우저</span>
-      </button>
       <button class="new-chat po-entry" id="btn-paper" aria-pressed="false" aria-label="논문" title="논문: 채팅 옆에 논문 PDF를 열고, 선택한 문장·쪽·그림을 AI에게 묻습니다">
         <span data-icon="paper"></span><span class="sb-label">논문</span>
       </button>
@@ -48,9 +45,6 @@
       <button class="new-chat po-entry" id="btn-auto" aria-label="에이전트 자동화" title="에이전트 자동화: 에이전트의 Python·Jupyter 실행과 원격 서버(SSH) 실행">
         <span data-icon="terminal"></span><span class="sb-label">자동화</span>
       </button>
-      <button class="new-chat po-entry" id="btn-plugins" aria-label="플러그인" title="플러그인: 직무별 스킬 묶음(Anthropic Knowledge Work Plugins) 설치·관리">
-        <span data-icon="blocks"></span><span class="sb-label">플러그인</span>
-      </button>
     </div>
     <nav id="thread-list"></nav>
     <div class="sb-bottom">
@@ -61,7 +55,7 @@
       <button class="sb-item" id="btn-profile"><span data-icon="user"></span><span>내 정보</span></button>
       <button class="sb-item" id="btn-memory"><span data-icon="brain"></span><span>메모리</span></button>
       <button class="sb-item" id="btn-skills"><span data-icon="puzzle"></span><span>스킬</span></button>
-      <button class="sb-item" id="btn-mcp" title="커넥터(GitHub·Google·Zotero)·MCP 서버·메모리·동기화·사용량·진단"><span data-icon="plug"></span><span>연결·도구</span></button>
+      <button class="sb-item" id="btn-mcp" title="커넥터(GitHub·Google·Zotero)·MCP 서버·플러그인·메모리·동기화·사용량·진단"><span data-icon="plug"></span><span>연결·도구</span></button>
       <button class="sb-item" id="btn-settings"><span data-icon="gear"></span><span>설정</span></button>
     </div>
   </aside>
@@ -103,6 +97,13 @@
               <button id="btn-attach" class="icon-btn attach" title="파일 추가 (이미지·문서·텍스트)" data-icon="plus"></button>
               <input type="file" id="file-input" multiple hidden>
               <button id="ws-chip" class="chip"></button>
+              <!-- 2.9.9 공용 작업 공간: 켜면 사람끼리 나누는 일반 메시지(에이전트가 답하지 않는다) -->
+              <label class="mode-toggle room-chat-toggle" id="room-chat-label"
+                     title="일반 메시지: 켜고 보내면 참가자끼리 나누는 메시지가 됩니다. 에이전트는 답하지 않습니다">
+                <input type="checkbox" id="room-chat-toggle">
+                <span class="track"><span class="thumb"></span></span>
+                <span>일반 메시지</span>
+              </label>
             </div>
             <div class="composer-right">
               <!-- 2.9.8: 대화 모델·추론 강도는 입력란에서 고른다(이 대화에만 저장) -->
@@ -142,6 +143,7 @@
 <div id="modal-root"></div>
 <div id="toast" hidden></div>
 
+<script src="pdf-shims.js"></script>
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/purify.min.js"></script>
 <script src="vendor/katex/katex.min.js"></script>

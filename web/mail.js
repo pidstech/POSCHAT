@@ -4,8 +4,8 @@
    - 위쪽 막대의 '공유' 버튼: 지금 대화를 회원 이메일로 보낸다.
    - '우편함' 버튼: 받은 공유·에이전트 요청. 요청은 사람이 '내 에이전트에게 맡기기'를 눌러야 에이전트가 일한다.
    - 요청을 맡은 대화 위의 띠: 에이전트의 마지막 답을 읽고 고쳐서 '답장 보내기'.
-   - 에이전트 답장은 우편함을 확인할 때 요청을 보냈던 대화에 저절로 붙는다(3분마다, 앱을 열 때). */
-const MAIL = { member: null, items: [], timer: 0 };
+   - 에이전트 답장은 우편함을 확인할 때 요청을 보냈던 대화에 저절로 붙는다(2.9.9부터 1분마다, 앱을 열 때). */
+const MAIL = { member: null, items: [], timer: 0, seen: null };
 const MAIL_ICONS = {
   share: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7"/><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/></svg>',
   inbox: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13l3.5 7v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-6z"/></svg>',
@@ -31,6 +31,10 @@ function mailButtons() {
   const badge = inbox.querySelector(".mail-badge");
   badge.hidden = !MAIL.items.length;
   badge.textContent = MAIL.items.length > 9 ? "9+" : String(MAIL.items.length);
+  inbox.title = MAIL.items.length ? `우편함: 확인하지 않은 우편 ${MAIL.items.length}통` : "우편함: 받은 공유·에이전트 요청 (회원 베타)";
+  // 2.9.9: 창 제목에도 개수(작업 표시줄에서 보이게)
+  const base = document.title.replace(/^\(\d+\+?\) /, "");
+  document.title = MAIL.items.length ? `(${MAIL.items.length > 9 ? "9+" : MAIL.items.length}) ${base}` : base;
 }
 
 /* 우편 암호 키가 이 기기에 없으면 비밀번호로 한 번 준비한다(서버에는 비밀번호로 잠긴 키만 있다) */
@@ -77,15 +81,50 @@ async function showShareDialog() {
 }
 
 async function mailRefresh() {
-  if (!(mailCan("share") || mailCan("agents")) || !MAIL.member.mail_keys) return mailButtons();
+  // 2.9.9: 이 기기에 우편 키가 아직 없어도 확인한다(빨간 뱃지·알림). 여는 것은 키를 준비한 뒤
+  if (!(mailCan("share") || mailCan("agents"))) return mailButtons();
   try {
     const r = await api().mail_check();
     if (r && r.ok) {
       MAIL.items = r.items || [];
-      if (r.replies) toast(`에이전트 답장 ${r.replies}통이 도착해 대화에 붙였습니다`);
+      if (r.replies) mailNotify(`에이전트 답장 ${r.replies}통이 도착해 대화에 붙였습니다`);
+      const fresh = MAIL.items.filter((x) => !(MAIL.seen && MAIL.seen.has(x.id)));
+      if (fresh.length) {
+        const first = fresh[0];
+        mailNotify(fresh.length === 1 ? `우편함: ${first.from || "회원"}님이 보낸 ${mailKindLabel(first)}이(가) 도착했습니다`
+          : `우편함: 새 우편 ${fresh.length}통이 도착했습니다`, true);
+      }
+      MAIL.seen = new Set(MAIL.items.map((x) => x.id));
     }
   } catch (e) { /* 다음에 다시 */ }
   mailButtons();
+}
+
+/* 2.9.9 새 우편 알림: 앱 안의 알림(누르면 우편함) + 창이 뒤에 있으면 OS 알림(허락한 경우) + 창 제목에 개수 */
+function mailNotify(text, openBox = false, openThreadFn = null) {
+  if (openBox) toastAction(text, "우편함 열기", () => showMailbox());
+  else if (openThreadFn) toastAction(text, "열기", openThreadFn);   // 2.9.9 공용 작업 공간의 일반 메시지
+  else toast(text);
+  try {
+    if (document.hidden && "Notification" in window) {
+      const show = () => new Notification("POSCHAT", { body: text });
+      if (Notification.permission === "granted") show();
+      else if (Notification.permission !== "denied") Notification.requestPermission().then((p) => { if (p === "granted") show(); });
+    }
+  } catch (e) { /* 이 웹뷰는 OS 알림을 지원하지 않는다 */ }
+}
+
+window.mailNotify = mailNotify;
+
+function toastAction(text, label, onClick) {
+  if (typeof window.toastWithAction === "function") return window.toastWithAction(text, label, onClick);
+  toast(text);
+  const t = $("#toast");
+  if (!t) return;
+  const btn = h("button", { class: "link-btn toast-action", type: "button", onclick: () => { t.hidden = true; onClick(); } }, label);
+  t.append(" ", btn);
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => (t.hidden = true), 8000);   // 누를 시간을 준다
 }
 
 function mailKindLabel(item) {
@@ -199,14 +238,14 @@ function showReplyDialog() {
   });
 }
 
-/* 회원 상태가 바뀌면(app.js의 memberChanged: 앱 시작·설정에서 로그인·로그아웃) 버튼을 다시 맞추고 3분마다 우편함을 본다 */
+/* 회원 상태가 바뀌면(app.js의 memberChanged: 앱 시작·설정에서 로그인·로그아웃) 버튼을 다시 맞추고 1분마다(2.9.9) 우편함을 본다 */
 window.mailMemberChanged = (st) => {
   MAIL.member = st;
   if (!st) MAIL.items = [];
   mailButtons();
   mailRefresh();
   clearInterval(MAIL.timer);
-  MAIL.timer = st ? setInterval(mailRefresh, 180000) : 0;
+  MAIL.timer = st ? setInterval(mailRefresh, 60000) : 0;   // 2.9.9: 1분마다(예전 3분)
 };
 
 (function hookEvents() {

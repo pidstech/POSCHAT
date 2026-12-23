@@ -161,14 +161,13 @@ class SidebarUiTests(unittest.TestCase):
             try:
                 page.route("**/api/browser_show", lambda route: route.fulfill(json={"ok": True}))
                 page.route("**/api/browser_hide", lambda route: route.fulfill(json={"ok": True}))
-                page.evaluate("BR.available = true; document.querySelector('#btn-browser').hidden = false")
-                page.click("#btn-browser")
+                page.evaluate("BR.available = true; browserToggle()")   # 2.9.9: 사이드바 버튼은 없다
                 page.wait_for_function("document.querySelector('#app').classList.contains('collapsed')")
                 self.assertTrue(page.is_visible("#btn-expand"))
                 page.click("#btn-expand")
                 self.assertFalse(page.evaluate("document.querySelector('#app').classList.contains('collapsed')"))
                 # 1.19: Lab·라이브러리·자동화·플러그인은 사이드바를 그대로 둔다(다른 기능으로 바로 옮겨 가도록)
-                for button in ("#btn-research", "#btn-auto", "#btn-plugins", "#btn-lab"):
+                for button in ("#btn-research", "#btn-auto", "#btn-lab"):
                     page.click(button)
                     page.wait_for_selector("#tool-view", state="visible")
                     self.assertFalse(page.evaluate("document.querySelector('#app').classList.contains('collapsed')"), button)
