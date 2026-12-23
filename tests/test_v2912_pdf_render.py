@@ -35,6 +35,20 @@ class PdfRenderTests(unittest.TestCase):
         req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
         self.assertIn(pdf_ocr.PDFIUM_PIN, re.findall(r"^\S+", req, re.M))
 
+    def test_release_lock_has_every_requirement(self):
+        # 2.9.11 설치본에 PDFium이 빠진 진짜 원인: requirements.txt에 더하고 잠금 파일(requirements-release.lock)을 다시 만들지 않았다
+        def pins(text):
+            out = {}
+            for line in text.splitlines():
+                m = re.match(r"^([A-Za-z0-9_.\-]+)==([^\s;\\]+)", line.strip())
+                if m:
+                    out[m.group(1).lower().replace("_", "-")] = m.group(2)
+            return out
+        req = pins((ROOT / "requirements.txt").read_text(encoding="utf-8"))
+        lock = pins((ROOT / "requirements-release.lock").read_text(encoding="utf-8"))
+        for name, ver in req.items():
+            self.assertEqual(lock.get(name), ver, f"{name}=={ver}이 requirements-release.lock에 없습니다(uv pip compile로 다시 만드세요)")
+
     def test_build_bundles_pdfium_raw(self):
         text = (ROOT / "build_installer.py").read_text(encoding="utf-8")
         self.assertIn('"--collect-all", "pypdfium2_raw"', text)
