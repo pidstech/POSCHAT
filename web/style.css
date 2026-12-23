@@ -1014,4 +1014,6 @@ body.in-room #room-chat-label { display: flex; }
 .viewer-page { background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
 .viewer-page canvas { display: block; }
 /* 2.9.11: 코드 화면은 채팅 옆 화면을 모두 가린다(대화 폴더·공유 드라이브 패널도) */
-#app.code-open #drive-panel, #app.code-open #drive-tab { display: none; }
+/* 논문 화면도 오른쪽을 차지하므로 패널·탭을 숨긴다(논문을 닫으면 다시 보임) */
+#app.code-open #drive-panel, #app.code-open #drive-tab,
+#app.paper-open #drive-panel, #app.paper-open #drive-tab { display: none; }

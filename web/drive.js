@@ -15,11 +15,19 @@ const DRIVE = {
   thread: "", data: null, error: "", loading: false, timer: null, uploading: 0,
 };
 const driveK = () => DRIVE_KINDS[DRIVE.kind] || DRIVE_KINDS.room;
-// 대화 폴더 패널은 휴대폰처럼 좁은 화면에서는 기본으로 접는다(화면을 덮는 서랍이라). 한 번 열거나 닫으면 그 선택을 따른다
+// 대화 폴더 패널은 좁은 창(패널이 화면을 덮는 서랍이 되는 900px 이하)에서는 기본으로 접는다. 한 번 열거나 닫으면 그 선택을 따른다
+const DRIVE_OVERLAY = window.matchMedia("(max-width: 900px)");
 const driveOpenPref = (kind) => {
   const saved = localStorage.getItem(DRIVE_KINDS[kind].storeKey);
-  return saved === null ? !(kind === "session" && typeof isNarrow === "function" && isNarrow()) : saved !== "0";
+  return saved === null ? !(kind === "session" && DRIVE_OVERLAY.matches) : saved !== "0";
 };
+// 창을 좁히면(서랍이 되면) 고른 적 없는 대화 폴더 패널은 접는다 — 논문·채팅 같은 본문 화면을 덮지 않게
+DRIVE_OVERLAY.addEventListener("change", () => {
+  if (DRIVE.kind === "session" && localStorage.getItem(DRIVE_KINDS.session.storeKey) === null) {
+    DRIVE.open = !DRIVE_OVERLAY.matches;
+    driveUpdate();
+  }
+});
 
 function driveSaveUi() {
   if (DRIVE.kind) localStorage.setItem(driveK().storeKey, DRIVE.open ? "1" : "0");
