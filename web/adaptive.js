@@ -397,7 +397,7 @@ async function showAdaptive() {
   const section = (title, ...kids) => h("section", { class: "adaptive-section" }, h("h3", {}, title), ...kids);
   const body = h("div", { class: "adaptive-body" },
     h("p", { class: "muted" }, "요청의 종류·난이도·개인정보·이 PC의 로컬 모델·비용을 보고 로컬 AI와 Cloud 모델 중 하나를 자동으로 고릅니다. ",
-      "켜도 대화 위에서 직접 고른 모델은 바꾸지 않습니다. 새 대화는 '자동'으로 시작합니다."),
+      "켜도 입력란에서 직접 고른 대화 모델은 바꾸지 않습니다. 새 대화는 '자동'으로 시작합니다."),
     check(enabled, "자동 모델 선택 켜기", "끄면 예전처럼 대화마다 고른 Cloud 모델만 씁니다."),
     section("정책", ...policyBoxes),
     section("로컬 AI (Ollama)",
@@ -644,7 +644,7 @@ async function showLocalSetup() {
         renderAction();
         action.replaceChildren(h("div", { class: "setup-done" },
           h("b", {}, "준비됐습니다. "), ev.enabled ? "새 대화부터 가벼운 요청은 이 PC의 모델이, 어려운 요청은 Cloud 모델이 답합니다."
-            : "대화 위의 모델 목록에서 '로컬 · " + ev.model + "'을 고르면 씁니다."),
+            : "입력란의 대화 모델 목록에서 '로컬 · " + ev.model + "'을 고르면 씁니다."),
           h("div", { class: "row", style: "margin-top:8px" },
             h("button", { class: "btn", type: "button", onclick: () => adaptiveTestChat(ev.model) }, "시험 대화")));
         return;

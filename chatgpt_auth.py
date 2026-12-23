@@ -358,7 +358,7 @@ def access_token():
     with _refresh_lock:
         t = _tokens()
         if not t:
-            raise NeedsLogin("ChatGPT에 로그인하지 않았습니다. 설정 → API 방식 '일반 AI 모델 (GPT) — 내 ChatGPT 요금제'에서 'ChatGPT로 계속하기'를 누르세요.")
+            raise NeedsLogin("ChatGPT에 로그인하지 않았습니다. 설정 → AI 모델 이용 방식 '일반 AI 모델 (GPT) — 내 ChatGPT 요금제'에서 'ChatGPT로 계속하기'를 누르세요.")
         if PLAN_SCOPE not in (t.get("scopes") or []):
             raise NeedsLogin("ChatGPT 요금제 사용 권한이 없습니다. 다시 로그인하세요.")
         if float(t.get("expires_at") or 0) - REFRESH_MARGIN > time.time():

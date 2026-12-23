@@ -113,13 +113,13 @@ class ApplyTests(unittest.TestCase):
     def test_catalog_replaces_builtin_lists_and_aliases(self):
         api.set_catalog(model_catalog.validate(CATALOG))
         b = bridge({"api_mode": "chat_completions"})
-        self.assertEqual(b._models("chat_completions")[0], ("gpt-7-gs", "GPT-7 — 권장"))
+        self.assertEqual(b._models("chat_completions")[0], ("gpt-7-gs", "GPT-7"))   # 2.9.8: 화면에는 이름만
         self.assertEqual(b._models(api.ANTHROPIC_MODE), [("claude-opus-6-0", "Claude Opus 6")])
         self.assertEqual(b._models(api.OPENAI_MODE), api.OPENAI_MODELS)   # 카탈로그에 없는 방식은 기본 목록
         self.assertEqual(b._models("responses"), api.RESPONSES_MODELS)
         self.assertEqual(api.normalize_model("claude-opus-5-5"), "claude-opus-6-0")
         self.assertEqual(api.normalize_model("claude-opus-5.5"), "claude-opus-6-0")   # 옛 별칭 → 카탈로그 별칭
-        self.assertEqual(api.model_label("gpt-7-gs"), "GPT-7 — 권장")
+        self.assertEqual(api.model_label("gpt-7-gs"), "GPT-7")
         # 설정의 기본 모델이 옛 ID면 새 ID로, 목록에서 사라졌으면 목록의 첫 모델로
         self.assertEqual(bridge({"api_mode": "anthropic", "anthropic_model": "claude-opus-5-5"})._default_model(),
                          "claude-opus-6-0")

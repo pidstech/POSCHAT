@@ -424,14 +424,26 @@ function renderThreadModel() {
     : "무엇이든 물어보세요";
   if (window.roomFocus) roomFocus();
   picker.hidden = !S.thread || mode === "a1";
-  if (window.renderChatgptBadge) renderChatgptBadge();   // 2.9.7 'ChatGPT 요금제 사용 중'
-  if (picker.hidden) return renderThreadEffort();
+  if (picker.hidden) {
+    if (window.renderChatgptBadge) renderChatgptBadge();
+    return renderThreadEffort();
+  }
   const models = modeModels();
   select.replaceChildren(...models.map((m) => h("option", { value: m.id }, m.label)));
-  // 대화에 저장된 모델이 지금 API 방식에 없으면(방식을 바꾼 경우) 그 방식의 기본 모델을 보인다(보낼 때도 같다)
+  // 2.9.8: ChatGPT 요금제 모델을 같은 목록 아래에(로그인하지 않았으면 'ChatGPT로 로그인…' 한 줄)
+  const overlay = S.chatgptOverlay || [];
+  const localOnly = typeof adaptiveOn === "function" && adaptiveOn() && (S.config.adaptive || {}).policy === "local_only";
+  if (mode !== "chatgpt" && S.chatgptSupported !== false && !localOnly) {
+    const group = h("optgroup", { label: "ChatGPT 요금제" });
+    if (overlay.length) group.append(...overlay.map((m) => h("option", { value: m.id }, m.label)));
+    else group.append(h("option", { value: "__chatgpt_login" }, (window.GPT && GPT.pending) ? "ChatGPT 로그인 중…" : "ChatGPT로 로그인…"));
+    select.append(group);
+  }
+  // 대화에 저장된 모델이 지금 이용 방식에 없으면(방식을 바꾼 경우) 그 방식의 기본 모델을 보인다(보낼 때도 같다)
   const selected = S.thread.model;
-  select.value = models.some((m) => m.id === selected) ? selected : modeDefaultModel();
+  select.value = models.some((m) => m.id === selected) || overlay.some((m) => m.id === selected) ? selected : modeDefaultModel();
   select.disabled = S.busy;
+  if (window.renderChatgptBadge) renderChatgptBadge();   // 2.9.7 'ChatGPT 요금제 사용 중'(2.9.8: 입력란 아래)
   renderThreadEffort();
 }
 
@@ -445,6 +457,7 @@ function effortApplies(model, mode) {
   const m = String(model || "").toLowerCase();
   if (!m || m.startsWith("local:")) return false;
   if (m === "auto") return true;
+  if (m.startsWith("chatgpt:")) return effortApplies(m.slice(8), "chatgpt");   // 2.9.8 ChatGPT 요금제 모델
   if (mode === "anthropic") return /^claude-(opus|sonnet|haiku|fable|mythos)-5/.test(m);
   return !m.startsWith("gpt-4") && !m.startsWith("chatgpt") && !m.includes("-chat");
 }
@@ -1613,7 +1626,7 @@ function showSettings() {
       h("small", {}, "비워 두면 POSTECH GenAI 콘솔(에이전트 API → OpenAI Compatible API)의 주소를 씁니다. ",
         "다른 서버를 쓸 때만 넣으세요. 기본 주소(Base URL, 예: .../v1)만 넣어도 /chat/completions를 자동으로 붙입니다.")),
     h("div", { class: "field" }, h("label", {}, "기본 모델"), compatibleModel, modelsHint, loadModels,
-      h("small", {}, "새 대화의 기본 모델입니다. 기존 대화의 모델은 대화 상단에서 개별 선택하며 각각 저장됩니다.")),
+      h("small", {}, "새 대화의 기본 모델입니다. 기존 대화의 모델은 입력란의 대화 모델에서 개별 선택하며 각각 저장됩니다.")),
   );
   const postechLabel = h("label", {}, "POSTECH GenAI API 키");
   const postechField = h("div", { class: "field" }, postechLabel, key,
@@ -1630,7 +1643,10 @@ function showSettings() {
     compatibleBox.hidden = mode.value !== "chat_completions";
     anthropicBox.hidden = mode.value !== "anthropic";
     openaiBox.hidden = mode.value !== "openai";
-    chatgptBox.hidden = mode.value !== "chatgpt";
+    // 2.9.8: ChatGPT 로그인 칸은 늘 보인다(로그인하면 대화 모델 목록에 함께). 기본 모델 칸은 ChatGPT 요금제 방식에서만
+    chatgptBox.hidden = S.chatgptSupported === false;
+    const gptModelField = chatgptBox.querySelector(".gpt-model-field");
+    if (gptModelField) gptModelField.hidden = mode.value !== "chatgpt";
     if (mode.value === "chatgpt") chatgptBox.after(postechField);
     url.required = mode.value === "responses";
   };
@@ -1645,7 +1661,7 @@ function showSettings() {
         h("span", {}, "처음 쓰거나 기능이 궁금하면 여기서 시작하세요. 채팅·에이전트·PO노트·브라우저·코드·Lab 사용법을 정리해 두었습니다.")),
       h("span", { class: "guide-card-go", "aria-hidden": "true" }, "열기 →")),
     accountSettingsField(),
-    h("div", { class: "field" }, h("label", {}, "API 방식"), mode),
+    h("div", { class: "field" }, h("label", {}, "AI 모델 이용 방식"), mode),
     postechField,
     responsesBox,
     compatibleBox,
@@ -2082,22 +2098,24 @@ function accountSettingsField() {
 /* ---------- 사용법 가이드 (설정 → 사용법 가이드) ---------- */
 const GUIDE = [
   ["처음 시작하기", `
-1. **설정 → POSTECH GenAI API 키**에 본인의 키를 넣고 저장합니다. 본인 Claude API 키로 쓰려면 **API 방식 → 일반 AI 모델 (Claude)**를 고르고 Claude API 키를 넣습니다.
+1. **설정 → POSTECH GenAI API 키**에 본인의 키를 넣고 저장합니다. 본인 Claude API 키로 쓰려면 **AI 모델 이용 방식 → 일반 AI 모델 (Claude)**를 고르고 Claude API 키를 넣습니다.
 2. 입력창에 질문을 쓰고 **Enter**로 보냅니다(줄바꿈은 Shift+Enter).
 3. 에이전트로 일하게 하려면 오른쪽 위 **에이전트** 스위치를 켭니다. 새 대화마다 그 대화만 쓰는 새 폴더에서 파일을 만들고 다룹니다(다른 대화와 섞이지 않음). 내 폴더의 파일을 다루려면 입력창 아래 폴더 칩을 눌러 **작업 폴더**로 바꿉니다.
 
 새 대화는 왼쪽 위 **새 채팅**(Ctrl+Shift+O, 맥은 ⌘+Shift+O)으로 만들고, 대화 목록에 마우스를 올리면 이름 바꾸기·삭제 아이콘이 나옵니다.
 
 앱을 열 때 창 크기는 **설정 → 시작할 때 창 크기**(기본 창·최대화·전체 화면)에서 정합니다. 기본값은 **최대화**로, 화면을 채우면서 창의 최소화·최대화·닫기 버튼이 보입니다. 지금 창은 **F11**로 전체 화면을 켜고 끕니다(전체 화면에서는 그 버튼들이 숨습니다).`],
-  ["모델과 API 방식", `
-**설정 → API 방식**에서 고릅니다.
+  ["모델과 이용 방식", `
+**설정 → AI 모델 이용 방식**에서 고릅니다.
 
 - **OpenAI 호환 API (권장, 기본)**: 주소를 비워 두면 POSTECH GenAI 콘솔의 OpenAI Compatible API 주소를 씁니다. GPT·Claude·Gemini 모델을 고릅니다.
 - **OpenAI Responses API**: 콘솔의 \`.../a번호/openai/responses\` 주소를 넣고 GPT-5 계열 모델을 고릅니다.
 - **a1/gpt 단일 호출**: 예전 기본값입니다. 모델은 서버가 정합니다.
 - **일반 AI 모델 (Claude)** (1.11): 본인이 [Anthropic 콘솔](https://console.anthropic.com)에서 발급한 Claude API 키로 대화·에이전트·PO노트 노트 만들기 등 모든 모델 호출을 합니다. 요금은 그 키의 Anthropic 계정으로 청구되고 POSTECH 크레딧은 쓰지 않습니다. Claude Opus 5.5(권장)·Sonnet 5.5·Haiku 5.5·Fable 5.1 중에서 고르고, '모델 목록 불러오기'로 그 키로 쓸 수 있는 모델을 모두 받아 옵니다. PO노트의 서버 음성 보정과 크레딧 확인은 POSTECH 키가 있을 때만 씁니다.
 - **일반 AI 모델 (GPT)** (1.18): 본인이 [OpenAI 플랫폼](https://platform.openai.com/api-keys)에서 발급한 OpenAI API 키로 모든 모델 호출을 합니다(OpenAI Responses API). 요금은 그 키의 OpenAI 계정으로 청구되고 POSTECH 크레딧은 쓰지 않습니다. **모델 목록 불러오기**로 그 키로 쓸 수 있는 GPT 모델을 받아 옵니다.
-- OpenAI 호환·Responses·Claude·GPT 방식에서는 화면 위쪽 메뉴에서 대화별 모델을 지정합니다.
+- **일반 AI 모델 (GPT) — 내 ChatGPT 요금제** (2.9.7): API 키 없이 ChatGPT(Plus·Pro 등) 계정으로 로그인해 그 요금제의 사용량으로 답합니다. POSCHAT은 돈을 받지 않습니다.
+- OpenAI 호환·Responses·Claude·GPT 방식에서는 **입력란 오른쪽의 대화 모델**에서 대화별 모델을 지정합니다(보내기 버튼 옆, 이 대화에만 저장).
+- **ChatGPT 요금제를 함께 쓰기** (2.9.8): 어느 이용 방식에서든 대화 모델 목록 아래의 **ChatGPT 요금제 → ChatGPT로 로그인…**을 고르면 브라우저로 로그인하고, 그 뒤로는 같은 목록에 ChatGPT 모델이 함께 보입니다. 고른 대화만 요금제로 답하고(입력란 아래 'ChatGPT 요금제 사용 중'), 다른 대화는 원래 방식 그대로입니다. 공용 작업 공간에서 내가 보낸 메시지에도 쓸 수 있습니다. 다른 회원이 보낸 에이전트 요청은 OpenAI 약관상 ChatGPT 요금제로 처리하지 않습니다.
 
 **답변을 받는 대로 표시(스트리밍)**를 켜면 일반 대화의 답변이 글자가 오는 대로 나옵니다. 표시가 이상하면 끄세요.`],
   ["크레딧 확인", `
@@ -2142,7 +2160,7 @@ Claude Sonnet 5.5 기준으로 1크레딧은 입력 약 250토큰, 출력 약 75
 
 - **로컬 AI**: [ollama.com](https://ollama.com/download)에서 Ollama를 설치·실행하면 **연결됨**으로 보입니다. 모델은 창의 **모델 받기**에서 크기·라이선스를 확인한 뒤 받거나, 터미널의 \`ollama pull\`로 받습니다. 앱은 모델을 함께 설치하지 않습니다.
 - **정책**: **Economy**(가벼운 일은 로컬), **Balanced**(권장, 연구·코드·에이전트는 Cloud), **Quality**(Cloud 먼저), **Local Only**(Cloud를 전혀 부르지 않음).
-- 대화 위 모델 목록에서 **자동**을 고르면 정책대로, **로컬 · 모델 이름**을 고르면 그 로컬 모델만, Cloud 모델을 고르면 그 모델만 씁니다(자동으로 바꾸지 않음).
+- 입력란의 대화 모델 목록에서 **자동**을 고르면 정책대로, **로컬 · 모델 이름**을 고르면 그 로컬 모델만, Cloud 모델을 고르면 그 모델만 씁니다(자동으로 바꾸지 않음).
 - 답변 아래 **Local · 요약**, **Cloud · 연구 추론**, **Local → Cloud · 근거 검증 실패** 같은 표시를 누르면 고른 모델·이유·응답 시간·Cloud 호출 여부·비용 추정·검증 결과가 보입니다.
 - 로컬 답은 규칙으로 검증합니다(빈 답·언어·형식·원문에 없는 주소·인용·쪽 번호·수치·코드 문법). 통과하지 못하면 허용한 경우에만 Cloud로 다시 답하고, 먼저 받은 로컬 답은 접어서 함께 보여 줍니다.
 - 주간 Cloud 호출·크레딧 한도, 요청당 비용 한도, 민감 정보·첨부는 로컬에서만 같은 설정이 있습니다. 통계는 **연결·도구 → 사용량·진단**에 있습니다(로컬은 Cloud API 비용만 0이고 전기·하드웨어 비용은 따로입니다).
@@ -2396,6 +2414,8 @@ function applyState(state) {
   S.openaiModels = state.openai_models || [];
   S.openaiModelsSource = state.openai_models_source || "builtin";
   S.chatgptModels = state.chatgpt_models || [];
+  S.chatgptOverlay = state.chatgpt_overlay || [];
+  S.chatgptSupported = state.chatgpt_supported !== false;
   S.memory = state.memory || [];
   S.defaultChatUrl = state.default_chat_completions_url || "";
   if (state.credit) S.credit = state.credit;
@@ -2518,6 +2538,11 @@ function bindUI() {
   $("#btn-settings").addEventListener("click", showSettings);
   $("#thread-model").addEventListener("change", async (event) => {
     if (!S.thread) return;
+    if (event.target.value === "__chatgpt_login") {   // 2.9.8: 목록에서 바로 ChatGPT 로그인
+      renderThreadModel();
+      if (window.chatgptStartLogin) chatgptStartLogin();
+      return;
+    }
     const thread = await api().set_thread_model(S.thread.id, event.target.value);
     if (thread.ok === false) {
       toast(thread.error);
@@ -2526,6 +2551,7 @@ function bindUI() {
     }
     S.thread = thread;
     renderThreadEffort();   // 2.9.3 모델에 따라 추론 강도 선택을 켜고 끈다
+    if (window.renderChatgptBadge) renderChatgptBadge();
     S.threads = await api().list_threads();
     renderSidebar();
   });

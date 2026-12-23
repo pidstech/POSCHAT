@@ -507,6 +507,9 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             "openai_models": [{"id": m, "label": label} for m, label in self._models(api.OPENAI_MODE)],
             "openai_models_source": "server" if self._config.get("openai_server_models") else "builtin",
             "chatgpt_models": [{"id": m, "label": label} for m, label in self._models(api.CHATGPT_MODE)],
+            # 2.9.8: ChatGPT에 로그인했으면 대화 모델 목록 아래에 함께 보인다(그 대화만 요금제로)
+            "chatgpt_overlay": [{"id": m, "label": label} for m, label in self._chatgpt_overlay()],
+            "chatgpt_supported": not __import__("local_ai").ANDROID,
             "memory": storage.load_memory(),
             "attach_limits": {"max_bytes": attachments.MAX_BYTES, "max_files": attachments.MAX_FILES},
             "default_chat_completions_url": api.DEFAULT_CHAT_COMPLETIONS_URL,
@@ -528,7 +531,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             if thread is not None and api.normalize_model(thread.get("model")) != thread.get("model"):
                 thread["model"] = api.normalize_model(thread.get("model"))
                 storage.save_thread(thread, update_timestamp=False)
-            if thread is not None and thread.get("model") not in self._model_ids(self._mode()) \
+            if thread is not None and not self._model_ok(thread.get("model")) \
                     and not self._routed_model_ok(thread.get("model")):
                 thread["model"] = self._default_model()
                 storage.save_thread(thread, update_timestamp=False)
@@ -558,7 +561,9 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         return storage.list_threads()
 
     def set_thread_model(self, thread_id, model):
-        if model not in self._model_ids(self._mode()) and not self._routed_model_ok(model):
+        if not self._model_ok(model) and not self._routed_model_ok(model):
+            if api.chatgpt_slug(model):
+                return {"ok": False, "error": "ChatGPT에 로그인하지 않았거나 이 계정에서 쓸 수 없는 모델입니다."}
             return {"ok": False, "error": "지원하지 않는 모델입니다."}
         with self._lock:
             thread = storage.load_thread(thread_id)
@@ -760,11 +765,11 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
     def room_post(self, thread_id, text, attachment_ids=None):
         # 2.9.5: 내 메시지는 내 에이전트가 내 API 키로 답한다 — 키가 없으면 보내기 전에 알린다
         thread = storage.load_thread(thread_id) or {}
-        if not self._api_key() and self._api_needed(self._config, thread.get("model")):
+        if not self._key_for(thread.get("model")) and self._api_needed(self._config, thread.get("model")):
             return {"ok": False, "need_key": True, "error": "공용 작업 공간에서는 내 메시지에 내 에이전트(내 API 키)가 답합니다. "
                                                             + self._missing_key_error()}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
-            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 부르지 않습니다. 대화 위의 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
+            return {"ok": False, "error": "Local Only 정책이라 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
         hub = self._rooms()
         return self._room_call(lambda: {"message": hub.post(thread_id, text, attachment_ids or [])})
 
@@ -890,10 +895,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
 
     def _room_run(self, thread_id, task, exclude_ids, room, attached=()):
         """내가 공간에 보낸 메시지(이미 대화에 넣음)로 내 에이전트를 돌린다(2.9.5: 내 API 키). {"ok"} / {"retry"} / {"error"}."""
-        api_key = self._api_key()
         thread = storage.load_thread(thread_id)
         if thread is None:
             return {"ok": False, "error": "대화를 찾지 못했습니다."}
+        api_key = self._key_for(thread.get("model"))
         if not api_key and self._api_needed(self._config, thread.get("model")):
             return {"ok": False, "error": "API 키가 없습니다(설정에서 넣으세요)."}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread.get("model")):
@@ -1078,7 +1083,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             try:
                 info = flow.wait()
                 models = self._chatgpt_models_quietly()
-                with self._lock:   # API 방식은 사용자가 설정에서 고른 대로 둔다(로그인만으로 바꾸지 않는다)
+                with self._lock:   # AI 모델 이용 방식은 사용자가 설정에서 고른 대로 둔다(로그인만으로 바꾸지 않는다)
                     if models:
                         self._config["chatgpt_server_models"] = models
                         if self._config.get("chatgpt_model") not in {m for m, _ in models}:
@@ -2010,7 +2015,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         if why:
             return why
         if not local_model and self._thread_api_settings({"model": thread_model}).mode == "a1":
-            return "지금 API 방식(a1)은 이미지를 보낼 수 없어 컴퓨터 조작을 쓸 수 없습니다. 설정에서 API 방식을 바꾸세요."
+            return "지금 AI 모델 이용 방식(a1)은 이미지를 보낼 수 없어 컴퓨터 조작을 쓸 수 없습니다. 설정에서 AI 모델 이용 방식을 바꾸세요."
         with self._lock:
             if self._desktop_owner is not None:
                 return "다른 대화에서 컴퓨터 조작이 진행 중입니다. 끝나거나 멈춘 뒤에 다시 보내세요."
@@ -2051,17 +2056,19 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
                 forced = skills[cmd]
                 task = rest or f"'{forced.name}' 스킬을 실행해 주세요."
 
-        api_key = self._api_key()
         thread_model = (storage.load_thread(thread_id) or {}).get("model")
+        api_key = self._key_for(thread_model)
         if not api_key and self._api_needed(self._config, thread_model):
+            if api.chatgpt_slug(thread_model):
+                return {"ok": False, "error": "ChatGPT에 로그인하지 않았습니다. 대화 모델 목록에서 'ChatGPT로 로그인'을 고르거나 다른 모델을 고르세요."}
             return {"ok": False, "need_key": True, "error": self._missing_key_error()}
-        if self._mode() == api.CHATGPT_MODE and (storage.load_thread(thread_id) or {}).get("agent_request") \
-                and not adaptive_engine.local_model_of(thread_model):
+        on_plan = api.chatgpt_slug(thread_model) or (self._mode() == api.CHATGPT_MODE and not adaptive_engine.local_model_of(thread_model))
+        if on_plan and (storage.load_thread(thread_id) or {}).get("agent_request"):
             # 2.9.7: OpenAI 약관상 다른 사람의 요청을 내 ChatGPT 요금제로 처리할 수 없다
             return {"ok": False, "error": "다른 회원이 보낸 요청은 ChatGPT 요금제로 처리할 수 없습니다(OpenAI 약관). "
-                                          "설정에서 API 키 방식을 고른 뒤 다시 보내세요."}
+                                          "입력란의 대화 모델을 ChatGPT가 아닌 모델로 바꾼 뒤 다시 보내세요."}
         if adaptive_engine.local_only(self._config) and not self._thread_routed(thread_model):
-            return {"ok": False, "error": "Local Only 정책이라 이 대화의 Cloud 모델을 부르지 않습니다. 대화 위의 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
+            return {"ok": False, "error": "Local Only 정책이라 이 대화의 Cloud 모델을 부르지 않습니다. 입력란의 대화 모델을 '자동' 또는 로컬 모델로 바꾸세요."}
         desktop = bool(desktop) and command is None
         if desktop:
             refusal = self._desktop_refusal(thread_model)

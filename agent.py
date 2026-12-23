@@ -821,10 +821,10 @@ class Agent:
         if self.api_settings.mode not in ("responses", "chat_completions"):
             names = ", ".join(f"'{a['name']}'" for a in images)
             self.attachment_blocks.append(
-                f"[첨부 이미지]\n{names} — 지금 쓰는 API 방식(a1)으로는 이미지를 볼 수 없습니다. 이미지 내용이 필요한 요청이면 "
-                "설정의 'API 방식'을 '모델 선택 — OpenAI Responses API'로 바꾸면 이미지를 볼 수 있다고 안내하세요.")
-            self.on_tool("⚠ 이미지는 볼 수 없음", "기본 API 방식(a1)은 글자만 보낼 수 있습니다. 이미지를 보게 하려면 "
-                         "설정에서 'API 방식'을 '모델 선택 — OpenAI Responses API'로 바꾸세요.")
+                f"[첨부 이미지]\n{names} — 지금 쓰는 AI 모델 이용 방식(a1)으로는 이미지를 볼 수 없습니다. 이미지 내용이 필요한 요청이면 "
+                "설정의 'AI 모델 이용 방식'을 '모델 선택 — OpenAI Responses API'로 바꾸면 이미지를 볼 수 있다고 안내하세요.")
+            self.on_tool("⚠ 이미지는 볼 수 없음", "기본 AI 모델 이용 방식(a1)은 글자만 보낼 수 있습니다. 이미지를 보게 하려면 "
+                         "설정에서 'AI 모델 이용 방식'을 '모델 선택 — OpenAI Responses API'로 바꾸세요.")
             return
         for a in images:
             data = attachments.image_data(a)

@@ -43,17 +43,22 @@ def id_token(aud, nonce, sub="user-1", email="me@example.com", exp=None, iss=ca.
 
 
 class FakeResponse:
-    def __init__(self, status=200, lines=(), body=""):
+    def __init__(self, status=200, lines=(), body="", ctype=None, chunk=0):
         self.status_code, self._lines, self.text = status, list(lines), body
-        self.headers = {"Content-Type": "text/event-stream" if lines else "application/json"}
-        self.content = body.encode()
+        self.headers = {"Content-Type": ctype if ctype is not None else ("text/event-stream" if lines else "application/json")}
+        self.content = ("\n".join(self._lines) + "\n").encode() if self._lines else body.encode()
+        self._chunk = chunk
 
     def iter_lines(self):
         for line in self._lines:
             yield line.encode()
 
     def iter_content(self, chunk_size=None):
-        yield self.content
+        if not self._chunk:
+            yield self.content
+            return
+        for i in range(0, len(self.content), self._chunk):   # 줄·한글 중간에서 잘린 조각
+            yield self.content[i:i + self._chunk]
 
     def json(self):
         return json.loads(self.text)
@@ -232,10 +237,50 @@ class PlanCallTests(unittest.TestCase):
         content = sent[0][2]["input"][0]["content"]
         self.assertEqual([c["type"] for c in content], ["input_text", "input_image"])
 
-    def test_completion_is_required(self):
+    def test_stream_format_is_read_whatever_the_label(self):
+        """2.9.8: 2.9.7은 text/event-stream이 아니면 이벤트를 모두 버려 '중간에 끊겼습니다'만 보였다."""
+        events = sse({"type": "response.created"}, {"type": "response.output_text.delta", "delta": "가나"},
+                     {"type": "response.output_text.delta", "delta": "다라"},
+                     {"type": "response.completed", "response": {"output": [{"type": "message", "content": [
+                         {"type": "output_text", "text": "가나다라"}]}], "usage": {"input_tokens": 1, "output_tokens": 2}}})
+        for ctype in ("text/event-stream; charset=utf-8", "application/json", "application/octet-stream", ""):
+            for chunk in (0, 1, 7):            # 한 바이트씩 와도(한글이 잘려도) 같다
+                text, _ = self.run_with([FakeResponse(lines=events, ctype=ctype, chunk=chunk)])
+                self.assertEqual(text, "가나다라", (ctype, chunk))
+        crlf = FakeResponse(lines=[x + "\r" for x in sse({"type": "response.output_text.delta", "delta": "줄"},
+                                                         {"type": "response.done", "response": {}})], ctype="text/plain")
+        self.assertEqual(self.run_with([crlf])[0], "줄")
+        # 이벤트 이름이 data에 없고 event: 줄에만 있어도
+        bare = FakeResponse(lines=["event: response.output_text.delta", 'data: {"delta": "이름"}', "",
+                                   "event: response.completed", 'data: {"response": {}}', ""])
+        self.assertEqual(self.run_with([bare])[0], "이름")
+        # JSON Lines, 여러 줄 JSON 한 덩어리(스트리밍이 아닌 응답)
+        jl = FakeResponse(lines=[json.dumps({"type": "response.output_text.delta", "delta": "한"}),
+                                 json.dumps({"type": "response.completed", "response": {}})], ctype="application/x-ndjson")
+        self.assertEqual(self.run_with([jl])[0], "한")
+        whole = FakeResponse(body=json.dumps({"object": "response", "status": "completed", "output_text": "덩어리"}, indent=2),
+                             ctype="application/json")
+        self.assertEqual(self.run_with([whole])[0], "덩어리")
+
+    def test_cut_stream(self):
+        # 완료 이벤트 없이 끝나도 받은 글은 버리지 않는다
         cut = FakeResponse(lines=sse({"type": "response.output_text.delta", "delta": "반쯤"}))
-        with self.assertRaises(api.ApiError):
-            self.run_with([cut], on_delta=lambda t: None)
+        text, _ = self.run_with([cut], on_delta=lambda t: None)
+        self.assertTrue(text.startswith("반쯤") and "잘렸을 수" in text, text)
+        done_part = FakeResponse(lines=sse({"type": "response.output_text.delta", "delta": "다"},
+                                           {"type": "response.output_text.done", "text": "다 받음"}))
+        self.assertEqual(self.run_with([done_part])[0], "다 받음")
+        # 글이 하나도 없이 끊기면 한 번 더 보내고, 그래도 없으면 진단과 함께 알린다
+        empty = lambda: FakeResponse(lines=sse({"type": "response.created"}, {"type": "response.in_progress"}))
+        ok = FakeResponse(lines=sse({"type": "response.output_text.delta", "delta": "두 번째"},
+                                    {"type": "response.completed", "response": {}}))
+        with patch.object(api.time, "sleep", lambda s: None), patch.object(api, "_save_chatgpt_diag", lambda t: None):
+            text, sent = self.run_with([empty(), ok])
+            self.assertEqual((text, len(sent)), ("두 번째", 2))
+            with self.assertRaises(api.ApiError) as e:
+                self.run_with([empty(), empty()])
+        self.assertIn("response.in_progress", str(e.exception))
+        self.assertNotIn("끊겼습니다. 다시 시도하세요", str(e.exception))
 
     def test_limit_and_errors(self):
         limit = FakeResponse(429, body=json.dumps({"error": {"code": "subscription_sharing_usage_limit_exceeded"}}))

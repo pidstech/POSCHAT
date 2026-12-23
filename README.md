@@ -33,7 +33,7 @@
    - 설치 위치: `%LOCALAPPDATA%\Programs\PostechChat` (이전 버전에서 그대로 업데이트되도록 폴더·실행 파일·데이터 폴더 이름은 1.10과 같습니다)
    - 시작 메뉴와 바탕화면에 바로가기가 생깁니다.
    - **터미널에서 poschat 명령 쓰기**(2.4부터, 기본 켬): 설치 폴더를 사용자 PATH에 넣어 새로 연 터미널에서 `poschat`([POSCHAT CLI](#터미널에서-쓰기-poschat-cli))을 쓸 수 있습니다.
-4. 처음 실행하면 설정 창이 열립니다. POSTECH GenAI API 키를 입력하세요. 본인 Claude API 키로 쓰려면 API 방식에서 **일반 AI 모델 (Claude)**를, 본인 OpenAI API 키로 GPT를 쓰려면 **일반 AI 모델 (GPT)**를 고르고 키를 넣습니다.
+4. 처음 실행하면 설정 창이 열립니다. POSTECH GenAI API 키를 입력하세요. 본인 Claude API 키로 쓰려면 AI 모델 이용 방식에서 **일반 AI 모델 (Claude)**를, 본인 OpenAI API 키로 GPT를 쓰려면 **일반 AI 모델 (GPT)**를 고르고 키를 넣습니다.
 
 제거는 **설정 → 앱 → 설치된 앱 → POSCHAT → 제거**에서 합니다. 대화 기록과 설정(`%APPDATA%\PostechChat`)은 지우지 않고 남겨 둡니다.
 
@@ -124,9 +124,9 @@ Releases의 `POSCHAT-linux-x86_64.AppImage`를 받습니다. x86_64(64비트 Int
 | 브라우저(채팅 옆 웹페이지) | 왼쪽 위 **브라우저**. 주소창, 이 페이지에 대해 묻기·선택한 부분 묻기·연구 라이브러리에 저장 (1.13) |
 | 플러그인(직무별 스킬 묶음) | 왼쪽 위 **플러그인**에서 설치·켜기·끄기. 입력창에 `/플러그인:스킬` (1.12) |
 | 연구 라이브러리·에이전트 자동화 | 왼쪽 위 **연구 라이브러리**·**에이전트 자동화** (1.11부터 PO노트처럼 본문 화면) |
-| 본인 Claude API 키로 쓰기 | **설정 → API 방식 → 일반 AI 모델 (Claude)** ([아래](#모델과-스트리밍)) |
-| 본인 OpenAI API 키로 GPT 쓰기 | **설정 → API 방식 → 일반 AI 모델 (GPT)** (1.18) |
-| API 키 없이 내 ChatGPT 요금제로 GPT 쓰기 | **설정 → API 방식 → 일반 AI 모델 (GPT) — 내 ChatGPT 요금제로 로그인 → ChatGPT로 계속하기** (2.9.7). 요금제 사용량으로 답하고 POSCHAT은 돈을 받지 않음. 토큰은 이 PC에만 |
+| 본인 Claude API 키로 쓰기 | **설정 → AI 모델 이용 방식 → 일반 AI 모델 (Claude)** ([아래](#모델과-스트리밍)) |
+| 본인 OpenAI API 키로 GPT 쓰기 | **설정 → AI 모델 이용 방식 → 일반 AI 모델 (GPT)** (1.18) |
+| API 키 없이 내 ChatGPT 요금제로 GPT 쓰기 | **입력란의 대화 모델 → ChatGPT 요금제 → ChatGPT로 로그인…** (2.9.8, 어느 이용 방식에서든 그 대화만 요금제로) 또는 **설정 → AI 모델 이용 방식 → 일반 AI 모델 (GPT) — 내 ChatGPT 요금제로 로그인** (2.9.7). 요금제 사용량으로 답하고 POSCHAT은 돈을 받지 않음. 토큰은 이 PC에만 |
 | SSH 서버의 폴더에서 코드 작업 | **코드 → SSH**. 파일·Git·터미널·Code 에이전트가 서버에서 돎(키·OTP·ProxyJump, 서버에 python3만) ([사용법](docs/code-editor-guide.md#ssh-서버의-폴더에서-일하기-118), 1.18) |
 | PO노트(강의 녹음·전사·필기 노트) | 왼쪽 위 **PO노트** ([아래](#po노트)) |
 | 대화별 모델 선택 | OpenAI 호환·Responses API·일반 AI 모델(Claude·GPT)에서 위쪽 **대화 모델** 메뉴로 고릅니다. 각 대화의 선택은 따로 저장됩니다. |
@@ -155,7 +155,7 @@ Releases의 `POSCHAT-linux-x86_64.AppImage`를 받습니다. x86_64(64비트 Int
 입력창 왼쪽 아래의 + 버튼으로 파일을 고르거나, 파일을 창에 끌어다 놓거나, 이미지를 붙여 넣으면 첨부됩니다. 파일은 하나에 20MB, 한 번에 10개까지입니다.
 
 - **문서·텍스트**: PDF·Word·PowerPoint·Excel·한글 문서와 텍스트 파일(코드, CSV, Markdown 등)은 글자를 뽑아 질문과 함께 보냅니다(파일 하나에 2만 자, 한 번에 4만 자까지). 기억하는 이전 메시지 범위 안이면 다음 질문에서도 그 파일 내용을 다시 참고합니다.
-- **이미지**(PNG·JPEG·GIF·WebP): 설정의 API 방식이 **OpenAI Responses API** 또는 **OpenAI 호환 API**일 때 모델이 이미지를 직접 봅니다. 기본 방식(a1)은 글자만 보낼 수 없습니다.
+- **이미지**(PNG·JPEG·GIF·WebP): 설정의 AI 모델 이용 방식이 **OpenAI Responses API** 또는 **OpenAI 호환 API**일 때 모델이 이미지를 직접 봅니다. 기본 방식(a1)은 글자만 보낼 수 없습니다.
 - 첨부한 파일은 `%APPDATA%\PostechChat\attachments`에 복사해 두고, 대화를 지우면 함께 지웁니다. 보낸 메시지의 파일을 누르면 알맞은 앱으로 엽니다.
 
 ### PO노트
@@ -255,7 +255,7 @@ poschat -p --output-format json "버그 찾아 줘" | jq .result   # 2.8: 스크
 
 ### 모델과 스트리밍
 
-**설정 → API 방식**에서 고릅니다. 1.9부터 기본은 OpenAI 호환 API이며, 주소를 비워 두면 POSTECH GenAI 콘솔(에이전트 API → OpenAI Compatible API)의 `https://genai.postech.ac.kr/agent/openai_compatible/a1/v1/chat/completions`를 씁니다. Responses 방식은 콘솔에서 확인한 HTTPS 주소를 넣어야 저장할 수 있습니다. 새 대화의 기본 모델은 설정에서 고르고, 현재 대화 모델은 화면 위쪽 **대화 모델** 메뉴에서 바꿉니다. 각 대화는 생성 당시의 기본 모델 또는 직접 선택한 모델을 따로 저장하므로, 기본 설정을 바꿔도 기존 대화의 모델은 유지됩니다.
+**설정 → AI 모델 이용 방식**에서 고릅니다. 1.9부터 기본은 OpenAI 호환 API이며, 주소를 비워 두면 POSTECH GenAI 콘솔(에이전트 API → OpenAI Compatible API)의 `https://genai.postech.ac.kr/agent/openai_compatible/a1/v1/chat/completions`를 씁니다. Responses 방식은 콘솔에서 확인한 HTTPS 주소를 넣어야 저장할 수 있습니다. 새 대화의 기본 모델은 설정에서 고르고, 현재 대화 모델은 화면 위쪽 **대화 모델** 메뉴에서 바꿉니다. 각 대화는 생성 당시의 기본 모델 또는 직접 선택한 모델을 따로 저장하므로, 기본 설정을 바꿔도 기존 대화의 모델은 유지됩니다.
 
 | 방식 | 주소 | 모델 | 특징 |
 |---|---|---|---|
@@ -436,7 +436,7 @@ POSTECH GenAI 서버의 모델은 자체 시스템 프롬프트 때문에 "사�
 | `office_mcp.py` | 내장 MCP 서버(word·powerpoint·excel)와 모든 내장 서버의 공통 실행 루프. 앱 exe를 `--mcp-server <이름>`으로 실행하면 이 서버가 됩니다. |
 | `paper_mcp.py` · `notion_mcp.py` · `firecrawl_mcp.py` | 내장 MCP 서버 paper(arXiv·Semantic Scholar), notion(Notion API), firecrawl(Firecrawl API) |
 | `cli.py` | POSCHAT CLI(2.4): 터미널 대화형·한 번 실행·파이프 입력, 승인 질문, 슬래시 명령. 앱 실행 파일은 이름이 `poschat`이거나 첫 인자가 `cli`면 이 모듈로 실행됩니다. |
-| `app_core.py` | 앱(Bridge)과 CLI가 함께 쓰는 화면 없는 도우미: API 방식·키·모델 목록·대화별 모델, 승인 규칙 |
+| `app_core.py` | 앱(Bridge)과 CLI가 함께 쓰는 화면 없는 도우미: AI 모델 이용 방식·키·모델 목록·대화별 모델, 승인 규칙 |
 | `win_path.py` | Windows 사용자 PATH에 설치 폴더 넣기·빼기(설치 프로그램·제거가 씀, 콘솔용 `poschat.exe`) |
 | `api.py` | POSTECH GenAI API 호출(OpenAI 호환 Chat Completions / OpenAI Responses / a1), 스트리밍 해석, 이미지·음성 입력, 사용량·크레딧 기록 |
 | `po_note.py` | PO노트 저장(전사·노트·메모·강의 자료)과 필기 노트 프롬프트·생성(긴 전사는 나눠 정리 후 합치기) |

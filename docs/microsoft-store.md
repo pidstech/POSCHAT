@@ -86,7 +86,7 @@ POSCHAT Windows 앱을 Microsoft Store에 **EXE 방식**으로 올리는 절차�
 ```
 POSCHAT is an AI desktop app. To test without a POSTECH account:
 1. Launch POSCHAT. The Settings window opens on first run (or click "설정" at the bottom left).
-   Set "API 방식" to "일반 AI 모델 (Claude)", paste this test key into "Claude API 키 (Anthropic)": <심사용 키>, then save.
+   Set "AI 모델 이용 방식" to "일반 AI 모델 (Claude)", paste this test key into "Claude API 키 (Anthropic)": <심사용 키>, then save.
 2. Type a question in the chat box and press Enter.
 3. Code: click "코드" in the left sidebar, choose a folder as the workspace, type a task in the bottom ">" line.
 Generative AI: answers are generated live. Users can report inappropriate answers with the flag button under each answer;

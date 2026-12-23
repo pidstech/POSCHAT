@@ -355,7 +355,7 @@ class Session(ConfigMixin, AdaptiveApi):
         model = self.thread.get("model")
         if not self._api_key() and self._api_needed(self._config, model):
             if self._mode() == "chatgpt":   # 2.9.7: 키가 아니라 앱에서 ChatGPT 로그인
-                return "ChatGPT에 로그인하지 않았습니다. POSCHAT 앱 설정 → API 방식 '일반 AI 모델 (GPT) — 내 ChatGPT 요금제'에서 'ChatGPT로 계속하기'를 누르세요."
+                return "ChatGPT에 로그인하지 않았습니다. POSCHAT 앱 설정 → AI 모델 이용 방식 '일반 AI 모델 (GPT) — 내 ChatGPT 요금제'에서 'ChatGPT로 계속하기'를 누르세요."
             env = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}.get(self._mode(), "POSTECH_GENAI_API_KEY")
             return (self._missing_key_error().replace("설정에서", "POSCHAT 앱 설정에서")
                     + f" (또는 환경 변수 {env})")
