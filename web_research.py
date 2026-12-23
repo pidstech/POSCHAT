@@ -496,7 +496,7 @@ def _firecrawl(query, limit):
 _cache = {}
 
 
-def search(query, limit=8):
+def search(query, limit=8, own_keys=True):
     """[{"title", "url", "snippet"}]. 차례: Firecrawl(키가 있으면) → DuckDuckGo(html·lite) →
     본인 Claude·OpenAI 키의 공식 웹 검색(2.9.2, 키가 있으면) → 위키백과. 같은 검색어는 10분 동안 기억한다."""
     import time
@@ -509,14 +509,14 @@ def search(query, limit=8):
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < CACHE_SECONDS:
         return [dict(r) for r in hit[1]]
-    found = _search(query, limit)
+    found = _search(query, limit, own_keys)
     if len(_cache) > 200:
         _cache.clear()
     _cache[key] = (time.time(), found)
     return [dict(r) for r in found]
 
 
-def _search(query, limit):
+def _search(query, limit, own_keys=True):
     errors = []
     if _has_firecrawl():
         try:
@@ -534,7 +534,8 @@ def _search(query, limit):
     try:
         import web_search_api
 
-        found = web_search_api.search(query, limit)
+        # 2.9.11: 공용 공간 자동화는 개인 Claude·OpenAI 키로 검색하지 않는다(own_keys=False, room_auto.GEN_ONLY)
+        found = web_search_api.search(query, limit) if own_keys else []
         if found:
             return found
     except Exception as e:   # 키 문제·한도 등: 다음 방법으로

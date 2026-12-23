@@ -100,6 +100,7 @@ OPENAI_MODE = "openai"
 # 2.9.7 ChatGPT 요금제(Sign in with ChatGPT): API 키 없이 사용자의 ChatGPT 요금제로 같은 Responses API를 부른다(chatgpt_auth.py).
 CHATGPT_MODE = "chatgpt"
 MODES = ("a1", "responses", "chat_completions", ANTHROPIC_MODE, OPENAI_MODE, CHATGPT_MODE)
+POSTECH_MODES = ("a1", "responses", "chat_completions")   # POSTECH GenAI 게이트웨이로 가는 방식(POSTECH 키)
 # 계정마다 쓸 수 있는 모델이 달라 로그인 뒤 /v1/models로 받아 바꾼다. 받기 전의 기본값
 CHATGPT_MODELS = [("gpt-6.1-sol", "GPT-6.1 Sol")]
 DEFAULT_CHATGPT_MODEL = CHATGPT_MODELS[0][0]
