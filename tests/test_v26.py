@@ -130,8 +130,8 @@ class DesktopLocalTests(BridgeCase):
             self.assertIn("이미지를 읽지 못해", self.bridge._desktop_refusal("local:qwen2.5:7b"))
 
     def test_qwen_local_model_gets_ratio_coordinates(self):
-        import desktop_win
-        with patch.object(desktop_win, "WinDesktop", FakeDesktop):
+        import desktop_backend   # 2.9.13: 운영체제마다 백엔드를 고른다(desktop_backend.make)
+        with patch.object(desktop_backend, "make", FakeDesktop):
             da = self.bridge._make_desktop_agent("t", lambda: True, "qwen3.5:4b")
             self.assertEqual((da.coords, da.edge), ("norm1000", desktop_agent.LOCAL_EDGE))
             da = self.bridge._make_desktop_agent("t", lambda: True, "gemma4:12b")

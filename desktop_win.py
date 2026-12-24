@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """2.5 데스크톱 조작의 Windows 부분: 화면 캡처·마우스·키보드·창 목록·비상 정지 감시.
 
-ctypes만 쓴다(새 의존성 없음). 주 모니터만 다룬다(2.5).
+ctypes만 쓴다(새 의존성 없음). 2.5는 주 모니터만, 2.9.13부터 모니터를 골라 다룬다(좌표는 가상 화면 전체의 실제 픽셀).
 - DPI: 호출하는 스레드만 '모니터별 DPI 인식 v2'로 바꿔 실제 픽셀 좌표로 캡처·입력한다
   (앱 창의 DPI 동작은 건드리지 않는다). Windows 10 1607 이전이면 바꾸지 않고 그대로 쓴다.
 - 캡처: GDI StretchBlt(HALFTONE)로 줄여 찍고 PNG로 만든다. 줄이는 비율은 desktop_agent가 정한다.
 - 입력: SendInput. 글은 KEYEVENTF_UNICODE(자판 배치·한영 상태와 무관), 단축키는 가상 키 코드.
-- 관리자 권한으로 실행 중인 창에는 Windows(UIPI)가 입력을 막는다. SendInput은 오류 없이 넘어가므로 화면으로 확인한다.
+- 관리자 권한으로 실행 중인 창에는 Windows(UIPI)가 입력을 막는다. SendInput은 오류 없이 넘어가므로
+  2.9.13부터 동작 전에 blocked_reason으로 미리 알려 준다(보안 데스크톱·UAC·관리자 창).
+- 2.9.13 사용자 개입 감지: 우리가 보내는 입력에는 dwExtraInfo에 TAG를 붙이고, 저수준 훅(WH_MOUSE_LL·WH_KEYBOARD_LL)으로
+  TAG 없는 입력(사람이 직접 움직인 마우스·키보드)을 알아본다. 생각의 출처: walidboulanouar/freefall(MIT) act/interrupt_win.py,
+  lymvista/DeskDive(MIT OR Apache-2.0) desktop/win32/input.rs. 코드는 새로 썼다.
 """
 import ctypes
 import os
@@ -46,6 +50,15 @@ SM_CXSCREEN, SM_CYSCREEN = 0, 1
 SW_RESTORE, SW_MINIMIZE = 9, 6
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DWMWA_CLOAKED = 14
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
+TAG = 0x504F5343            # 'POSC': POSCHAT이 보낸 입력 표시(사용자 입력과 구별)
+WH_KEYBOARD_LL, WH_MOUSE_LL = 13, 14
+WM_MOUSEMOVE_LL, WM_QUIT = 0x0200, 0x0012
+LLMHF_INJECTED, LLKHF_INJECTED = 0x01, 0x10
+USER_MOVE_PX = 8            # 사람이 이만큼(픽셀) 넘게 마우스를 움직이면 '사용자가 조작 중'
+TOKEN_QUERY, TOKEN_ELEVATION_CLASS = 0x0008, 20
+DESKTOP_READOBJECTS, UOI_NAME = 0x0001, 2
 VK_CONTROL, VK_MENU, VK_SHIFT, VK_ESCAPE = 0x11, 0x12, 0x10, 0x1B
 
 BUTTONS = {
@@ -111,6 +124,28 @@ def bgra_to_rgb(bgra):
     return rgb
 
 
+def diff_fraction(a, b, width, height, box=None, step=1, threshold=40):
+    """BGRA 두 장(같은 크기)에서 box(x0, y0, x1, y1) 안의 픽셀 중 어느 채널이든 threshold 넘게 달라진 비율(0~1).
+    step으로 건너뛰며 본다. 2.9.13: 동작 직전 화면 확인·동작 뒤 변화 확인·화면이 멈출 때까지 기다리기에 쓴다."""
+    if not a or not b or len(a) != len(b) or len(a) < width * height * 4:
+        return 1.0
+    x0, y0, x1, y1 = box or (0, 0, width, height)
+    x0, y0 = max(0, int(x0)), max(0, int(y0))
+    x1, y1 = min(width, int(x1)), min(height, int(y1))
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    ma, mb = memoryview(a), memoryview(b)
+    seen = changed = 0
+    for y in range(y0, y1, step):
+        row = y * width * 4
+        for x in range(x0, x1, step):
+            i = row + x * 4
+            seen += 1
+            if abs(ma[i] - mb[i]) > threshold or abs(ma[i + 1] - mb[i + 1]) > threshold or abs(ma[i + 2] - mb[i + 2]) > threshold:
+                changed += 1
+    return changed / max(seen, 1)
+
+
 if SUPPORTED:
     ULONG_PTR = ctypes.c_size_t
 
@@ -130,6 +165,18 @@ if SUPPORTED:
 
     class INPUT(ctypes.Structure):
         _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+    class MSLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class KBDLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD)]
 
     class BITMAPINFOHEADER(ctypes.Structure):
         _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
@@ -182,6 +229,32 @@ if SUPPORTED:
     kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
                                                     ctypes.POINTER(wintypes.DWORD))
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+    kernel32.GetModuleHandleW.argtypes = (wintypes.LPCWSTR,)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
+    advapi32.GetTokenInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD))
+    LRESULT = ctypes.c_ssize_t
+    HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+    user32.SetWindowsHookExW.restype = wintypes.HHOOK
+    user32.SetWindowsHookExW.argtypes = (ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD)
+    user32.CallNextHookEx.restype = LRESULT
+    user32.CallNextHookEx.argtypes = (wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+    user32.UnhookWindowsHookEx.argtypes = (wintypes.HHOOK,)
+    user32.GetMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT)
+    user32.PostThreadMessageW.argtypes = (wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    MONITORENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                                         wintypes.LPARAM)
+    user32.EnumDisplayMonitors.argtypes = (wintypes.HDC, ctypes.POINTER(wintypes.RECT), MONITORENUMPROC, wintypes.LPARAM)
+    user32.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MONITORINFO))
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.OpenInputDesktop.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    user32.CloseDesktop.argtypes = (wintypes.HANDLE,)
+    user32.GetUserObjectInformationW.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                 ctypes.POINTER(wintypes.DWORD))
     try:
         user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
         user32.SetThreadDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
@@ -203,7 +276,8 @@ class _DpiAware:
 
 
 class WinDesktop:
-    """desktop_agent.DesktopAgent가 쓰는 Windows 백엔드. 좌표는 모두 주 모니터의 실제 픽셀."""
+    """desktop_agent.DesktopAgent가 쓰는 Windows 백엔드. 좌표는 모두 가상 화면(모든 모니터)의 실제 픽셀이고,
+    주 모니터의 왼쪽 위가 (0, 0)이다(왼쪽·위에 놓인 보조 모니터는 음수 좌표)."""
 
     name = "Windows"
 
@@ -213,6 +287,8 @@ class WinDesktop:
         self._watch = None
         self._watch_stop = threading.Event()
         self._hidden = []   # hide_own으로 최소화한 이 앱의 창(끝나면 되살린다)
+        self._hook_thread = None
+        self._hook_tid = 0
         self.ai = None      # 2.9: 사용자 커서와 따로 보이는 AI 커서(ai_cursor_win.AiCursor)
         self._borrowed = 0
 
@@ -277,16 +353,44 @@ class WinDesktop:
         with _DpiAware():
             return user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
 
-    def capture(self, width, height):
-        """주 모니터 전체를 width×height로 줄여 PNG로. (AI 커서는 찍히지 않는다)"""
+    def monitors(self):
+        """2.9.13: 모니터 목록 [{"left", "top", "right", "bottom", "primary"}] — 주 모니터 먼저, 나머지는 왼쪽부터."""
+        found = []
+
+        def visit(hmon, _hdc, _rect, _):
+            info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                r = info.rcMonitor
+                found.append({"left": r.left, "top": r.top, "right": r.right, "bottom": r.bottom,
+                              "primary": bool(info.dwFlags & 1)})
+            return True
+
+        with _DpiAware():
+            user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(visit), 0)
+        if not found:
+            w, h = self.screen_size()
+            found = [{"left": 0, "top": 0, "right": w, "bottom": h, "primary": True}]
+        found.sort(key=lambda m: (not m["primary"], m["left"], m["top"]))
+        return found
+
+    def capture(self, width, height, rect=None):
+        """화면(rect=(왼, 위, 오른, 아래), 없으면 주 모니터)을 width×height로 줄여 PNG로. (AI 커서는 찍히지 않는다)"""
+        return png_rgb(width, height, bgra_to_rgb(self.capture_raw(width, height, rect)))
+
+    def capture_raw(self, width, height, rect=None):
+        """capture와 같지만 BGRA 바이트(위→아래)로. 2.9.13: 화면 비교(동작 직전 확인·변화 확인)에 쓴다."""
         if self.ai is not None:
             with self.ai.capture_hidden():
-                return self._capture(width, height)
-        return self._capture(width, height)
+                return self._capture(width, height, rect)
+        return self._capture(width, height, rect)
 
-    def _capture(self, width, height):
+    def _capture(self, width, height, rect=None):
         with _DpiAware():
-            sw, sh = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
+            if rect:
+                sx, sy, sw, sh = rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]
+            else:
+                sx, sy = 0, 0
+                sw, sh = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
             screen = user32.GetDC(None)
             if not screen:
                 raise OSError("화면을 캡처할 수 없습니다(GetDC). 잠금 화면이나 원격 데스크톱 연결이 끊긴 상태일 수 있습니다.")
@@ -296,7 +400,7 @@ class WinDesktop:
             try:
                 gdi32.SetStretchBltMode(mem, HALFTONE)
                 gdi32.SetBrushOrgEx(mem, 0, 0, None)
-                if not gdi32.StretchBlt(mem, 0, 0, width, height, screen, 0, 0, sw, sh, SRCCOPY | CAPTUREBLT):
+                if not gdi32.StretchBlt(mem, 0, 0, width, height, screen, sx, sy, sw, sh, SRCCOPY | CAPTUREBLT):
                     raise OSError("화면을 캡처하지 못했습니다(StretchBlt).")
                 info = BITMAPINFOHEADER(biSize=ctypes.sizeof(BITMAPINFOHEADER), biWidth=width, biHeight=-height,
                                         biPlanes=1, biBitCount=32, biCompression=0)
@@ -308,7 +412,7 @@ class WinDesktop:
                 gdi32.DeleteObject(bmp)
                 gdi32.DeleteDC(mem)
                 user32.ReleaseDC(None, screen)
-        return png_rgb(width, height, bgra_to_rgb(buf.raw))
+        return buf.raw
 
     # ---- 마우스 ----
 
@@ -320,6 +424,11 @@ class WinDesktop:
 
     @staticmethod
     def _send(*inputs):
+        for inp in inputs:   # 2.9.13: 우리가 보낸 입력 표시(사용자 개입 감지가 이 표시 없는 입력만 사람으로 본다)
+            if inp.type == INPUT_MOUSE:
+                inp.u.mi.dwExtraInfo = TAG
+            elif inp.type == INPUT_KEYBOARD:
+                inp.u.ki.dwExtraInfo = TAG
         arr = (INPUT * len(inputs))(*inputs)
         if user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT)) != len(inputs):
             raise OSError("입력을 보내지 못했습니다. 다른 프로그램이 입력을 막고 있을 수 있습니다(잠금 화면·UAC 창).")
@@ -328,11 +437,14 @@ class WinDesktop:
         return INPUT(type=INPUT_MOUSE, u=_INPUTUNION(mi=MOUSEINPUT(dx=x, dy=y, mouseData=data & 0xFFFFFFFF, dwFlags=flags)))
 
     def move(self, x, y):
+        """가상 화면 전체 기준으로 옮긴다(2.9.13: 보조 모니터 포함). 0~65535 칸의 가운데를 겨눠 1픽셀 어긋남을 막는다."""
         with _DpiAware():
-            sw, sh = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
-            nx = int(round(x * 65535 / max(sw - 1, 1)))
-            ny = int(round(y * 65535 / max(sh - 1, 1)))
-            self._send(self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, nx, ny))
+            vx, vy = user32.GetSystemMetrics(SM_XVIRTUALSCREEN), user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+            vw = max(1, user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+            vh = max(1, user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+            nx = min(65535, max(0, ((int(x) - vx) * 65536 + 32768) // vw))
+            ny = min(65535, max(0, ((int(y) - vy) * 65536 + 32768) // vh))
+            self._send(self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny))
         self._ai_to(x, y, glide=False)
 
     def button(self, button, down):
@@ -471,6 +583,90 @@ class WinDesktop:
                 return None
         return r.left, r.top, r.right, r.bottom
 
+    def foreground(self):
+        return int(user32.GetForegroundWindow() or 0)
+
+    def window_at(self, x, y):
+        """그 화면 좌표에 있는 최상위 창(hwnd) — 0이면 없음."""
+        with _DpiAware():
+            hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+            return int(user32.GetAncestor(hwnd, 2) or 0) if hwnd else 0   # GA_ROOT
+
+    def window_info(self, hwnd):
+        """{"id", "title", "app", "pid"} — 2.9.13 위험 판정(어떤 프로그램인지)에 쓴다."""
+        if not hwnd:
+            return {"id": 0, "title": "", "app": "", "pid": 0}
+        pid, app = self._process(hwnd)
+        return {"id": int(hwnd), "title": self._title(hwnd), "app": app, "pid": pid}
+
+    @staticmethod
+    def _elevated(pid=None):
+        """그 프로세스(없으면 POSCHAT)가 관리자 권한으로 도는지. 알 수 없으면 None."""
+        if pid is None:
+            proc, close = kernel32.GetCurrentProcess(), False
+        else:
+            proc, close = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid)), True
+            if not proc:
+                return None
+        try:
+            token = wintypes.HANDLE()
+            if not advapi32.OpenProcessToken(proc, TOKEN_QUERY, ctypes.byref(token)):
+                return None
+            try:
+                value, size = wintypes.DWORD(), wintypes.DWORD()
+                if not advapi32.GetTokenInformation(token, TOKEN_ELEVATION_CLASS, ctypes.byref(value),
+                                                    ctypes.sizeof(value), ctypes.byref(size)):
+                    return None
+                return bool(value.value)
+            finally:
+                kernel32.CloseHandle(token)
+        finally:
+            if close:
+                kernel32.CloseHandle(proc)
+
+    @staticmethod
+    def _input_desktop():
+        """지금 입력을 받는 데스크톱 이름('Default'가 보통). UAC·잠금 화면(보안 데스크톱)이면 열리지 않아 None."""
+        h = user32.OpenInputDesktop(0, False, DESKTOP_READOBJECTS)
+        if not h:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(64)
+            need = wintypes.DWORD()
+            if user32.GetUserObjectInformationW(h, UOI_NAME, buf, ctypes.sizeof(buf), ctypes.byref(need)):
+                return buf.value
+            return ""
+        finally:
+            user32.CloseDesktop(h)
+
+    def blocked_reason(self, x=None, y=None):
+        """2.9.13: Windows가 입력을 막을 상황이면 그 이유(아니면 ""). SendInput은 막혀도 오류 없이 넘어가므로 미리 본다."""
+        name = self._input_desktop()
+        if name is None or (name and name.lower() != "default"):
+            return ("보안 화면(UAC 확인 창·잠금 화면·Ctrl+Alt+Del 화면)이 떠 있어 Windows가 조작을 막습니다. "
+                    "done으로 사용자에게 직접 처리해 달라고 하세요.")
+        hwnd = self.window_at(x, y) if x is not None else self.foreground()
+        if hwnd and not self._elevated():
+            pid = self._process(hwnd)[0]
+            if pid and pid != os.getpid() and self._elevated(pid):
+                return (f"'{self._title(hwnd)[:60]}' 창은 관리자 권한으로 실행 중이라 Windows가 POSCHAT의 입력을 막습니다. "
+                        "다른 방법을 쓰거나 done으로 사용자에게 맡기세요.")
+        return ""
+
+    # ---- 2.9.13 UI Automation(화면 요소) ----
+
+    def elements(self, rect=None, limit=60):
+        import desktop_uia_win
+        return desktop_uia_win.elements(self.foreground(), rect, limit)
+
+    def element_at(self, x, y):
+        import desktop_uia_win
+        return desktop_uia_win.element_at(x, y)
+
+    def focused_element(self):
+        import desktop_uia_win
+        return desktop_uia_win.focused()
+
     def hide_own(self):
         """작업 동안 POSCHAT 창을 최소화한다(화면을 가리지 않게). restore_own이 원래 모양(최대화 포함)으로 되살린다."""
         self._hidden = [w["id"] for w in self.windows(own=True) if w["pid"] == os.getpid() and not w["minimized"]]
@@ -491,10 +687,13 @@ class WinDesktop:
 
     # ---- 비상 정지 ----
 
-    def start_watch(self, on_stop):
-        """Ctrl+Alt+Esc를 누르거나 마우스를 화면 왼쪽 위 모서리로 밀면 on_stop(이유)을 부른다(0.03초 간격 확인)."""
+    def start_watch(self, on_stop, on_user=None):
+        """Ctrl+Alt+Esc를 누르거나 마우스를 화면 왼쪽 위 모서리로 밀면 on_stop(이유)을 부른다(0.03초 간격 확인).
+        2.9.13: on_user가 있으면 사람이 직접 마우스·키보드를 쓸 때마다 on_user(종류)를 부른다(저수준 훅)."""
         self.stop_watch()
         self._watch_stop = stop = threading.Event()
+        if on_user is not None:
+            self._start_hooks(on_user)
 
         def loop():
             def down(vk):
@@ -519,6 +718,85 @@ class WinDesktop:
     def stop_watch(self):
         self._watch_stop.set()
         self._watch = None
+        self._stop_hooks()
+
+    def _start_hooks(self, on_user):
+        """WH_MOUSE_LL·WH_KEYBOARD_LL 훅을 전용 스레드(메시지 루프)에 건다. TAG가 붙은 입력(POSCHAT이 보낸 것)은 무시한다.
+        훅은 금방 돌려줘야 하므로(늦으면 Windows가 훅을 뗀다) 판단만 하고 on_user는 따로 부른다."""
+        state = {"last": None, "moved": 0, "since": 0.0, "fired": {}}
+        ready = threading.Event()
+
+        def fire(kind):
+            now = time.monotonic()   # 계속 움직여도 종류마다 0.25초에 한 번만 알린다(Esc는 두 번 누르기를 세야 해서 매번)
+            if kind != "esc" and now - state["fired"].get(kind, 0.0) < 0.25:
+                return
+            state["fired"][kind] = now
+            threading.Thread(target=on_user, args=(kind,), daemon=True).start()
+
+        def on_mouse(code, wparam, lparam):
+            try:
+                if code == 0:
+                    info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                    if info.dwExtraInfo != TAG:
+                        if wparam == WM_MOUSEMOVE_LL:
+                            now = time.monotonic()
+                            last = state["last"]
+                            state["last"] = (info.pt.x, info.pt.y)
+                            if now - state["since"] > 0.3:
+                                state["moved"], state["since"] = 0, now
+                            if last is not None and not (info.flags & LLMHF_INJECTED):
+                                state["moved"] += abs(info.pt.x - last[0]) + abs(info.pt.y - last[1])
+                                if state["moved"] > USER_MOVE_PX:
+                                    state["moved"] = 0
+                                    fire("mouse")
+                        else:   # 누르기·휠
+                            fire("click")
+                    else:
+                        state["last"] = (info.pt.x, info.pt.y)
+            except Exception:
+                pass
+            return user32.CallNextHookEx(None, code, wparam, lparam)
+
+        def on_key(code, wparam, lparam):
+            try:
+                if code == 0:
+                    info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                    if info.dwExtraInfo != TAG and wparam in (0x0100, 0x0104):   # WM_KEYDOWN·WM_SYSKEYDOWN
+                        fire("esc" if info.vkCode == VK_ESCAPE else "key")
+            except Exception:
+                pass
+            return user32.CallNextHookEx(None, code, wparam, lparam)
+
+        mouse_proc, key_proc = HOOKPROC(on_mouse), HOOKPROC(on_key)
+
+        def loop():
+            self._hook_tid = kernel32.GetCurrentThreadId()
+            hinst = kernel32.GetModuleHandleW(None)
+            hooks = [user32.SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, hinst, 0),
+                     user32.SetWindowsHookExW(WH_KEYBOARD_LL, key_proc, hinst, 0)]
+            ready.set()
+            try:
+                msg = wintypes.MSG()
+                while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                    pass
+            finally:
+                for h in hooks:
+                    if h:
+                        user32.UnhookWindowsHookEx(h)
+                self._hook_tid = 0
+
+        self._hook_procs = (mouse_proc, key_proc)   # 콜백이 가비지 컬렉션되지 않게
+        self._hook_thread = threading.Thread(target=loop, name="desktop-user-input", daemon=True)
+        self._hook_thread.start()
+        ready.wait(2)
+
+    def _stop_hooks(self):
+        tid, thread = self._hook_tid, self._hook_thread
+        self._hook_thread = None
+        if tid:
+            user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
+        if thread is not None:
+            thread.join(1)
 
 
 def selfcheck():
@@ -530,6 +808,16 @@ def selfcheck():
         w, h = d.screen_size()
         png = d.capture(64, 36)
         ok = png.startswith(b"\x89PNG") and w > 0 and h > 0
-        return f"{'OK' if ok else 'FAIL'} {w}x{h} {len(d.windows())} windows"
+        # 2.9.13: 모니터 목록·보안 데스크톱 확인·사용자 입력 훅·화면 요소(UI Automation)도 한 번씩 불러 본다
+        mons = d.monitors()
+        d.blocked_reason()
+        d._start_hooks(lambda kind: None)
+        hooked = bool(d._hook_tid)
+        d._stop_hooks()
+        import desktop_uia_win
+        uia = desktop_uia_win.selfcheck()
+        ok = ok and bool(mons) and uia.startswith("OK")   # 훅은 CI처럼 대화형이 아닌 세션에서 안 걸릴 수 있어 결과만 적는다
+        return (f"{'OK' if ok else 'FAIL'} {w}x{h} {len(d.windows())} windows, {len(mons)} monitors, "
+                f"hooks {'OK' if hooked else 'FAIL'}, uia {uia}")
     except Exception as e:
         return f"FAIL {type(e).__name__}: {e}"
