@@ -391,5 +391,89 @@ class HelpersTest(unittest.TestCase):
         self.assertIn(("click", 1280, 720, "left", 1), fake.calls)
 
 
+class GroundingTest(unittest.TestCase):
+    """2.9.13 2단계: 모델별 좌표 형식·28 배수 이미지·확대 화면·여러 좌표 표기."""
+
+    def test_coord_profiles(self):
+        cp = desktop_agent.coord_profile
+        self.assertEqual(cp("qwen3-vl:8b"), {"coords": "norm1000", "multiple": 0})
+        self.assertEqual(cp("qwen3.5:9b")["coords"], "norm1000")
+        self.assertEqual(cp("qwen2.5vl:7b"), {"coords": "pixel", "multiple": 28})
+        self.assertEqual(cp("hf.co/bytedance/UI-TARS-1.5-7B")["multiple"], 28)
+        self.assertEqual(cp("gemma4:e4b"), {"coords": "pixel", "multiple": 0})
+        self.assertEqual(cp(""), {"coords": "pixel", "multiple": 0})
+
+    def test_fit_multiple_and_upscale(self):
+        self.assertEqual(desktop_agent.fit(2560, 1440, 1024, 28), (1008, 560))
+        w, h = desktop_agent.fit(1920, 1080, 1024, 28)
+        self.assertEqual((w % 28, h % 28), (0, 0))
+        self.assertLessEqual(max(w, h), 1024)
+        self.assertEqual(desktop_agent.fit(200, 100, 1280, upscale=4.0), (800, 400))
+        self.assertEqual(desktop_agent.fit(640, 360, 1280, upscale=4.0), (1280, 720))
+
+    def test_multiple_is_used_for_capture(self):
+        fake = RichFake()
+        da = DesktopAgent(fake, edge=1024, multiple=28)
+        da.capture()
+        self.assertEqual(da.image_size, (1008, 560))
+        da.click(504, 280)   # 이미지 가운데 → 화면 가운데
+        self.assertEqual(clicks(fake)[-1][1:3], (1280, 720))
+
+    def test_zoom_maps_back_to_screen(self):
+        fake = RichFake()
+        da = DesktopAgent(fake)
+        da.capture()                       # 2560x1440 → 1280x720
+        png, note = da.zoom(640, 360)      # 화면 가운데 둘레 640x360 영역 → 1280x720(2배)
+        self.assertIn("확대 화면", note)
+        self.assertTrue(da.zoomed)
+        self.assertEqual(fake.calls[-1][3], (960, 540, 1600, 900))
+        self.assertEqual(da.image_size, (1280, 720))
+        with patch.object(desktop_agent, "STILL_MAX", 0.05):
+            da.click(640, 360)             # 확대 이미지 가운데 = 화면 (1280, 720)
+            self.assertEqual(clicks(fake)[-1][1:3], (1280, 720))
+            da.click(0, 0)                 # 확대 이미지 왼쪽 위 = 영역 왼쪽 위
+            self.assertEqual(clicks(fake)[-1][1:3], (960, 540))
+        da.capture()
+        self.assertFalse(da.zoomed)
+
+    def test_zoom_stays_inside_monitor_and_is_limited(self):
+        fake = RichFake()
+        da = DesktopAgent(fake)
+        da.capture()
+        da.zoom(0, 0, size=200)            # 왼쪽 위 모서리 — 모니터 밖으로 나가지 않는다
+        self.assertEqual(fake.calls[-1][3][:2], (0, 0))
+        da.zoom(10, 10)
+        da.zoom(10, 10)
+        with self.assertRaises(DesktopError):
+            da.zoom(10, 10)
+
+    def test_agent_accepts_point_box_and_box_2d(self):
+        import agent as agent_mod
+        fake = RichFake()
+        da = DesktopAgent(fake)
+        a = agent_mod.Agent.__new__(agent_mod.Agent)
+        a.desktop, a._screen, a._did_work = da, [], False
+        a.on_tool = lambda *x: None
+        a._tool_desktop_screenshot()
+        with patch.object(desktop_agent, "STILL_MAX", 0.05):
+            a._tool_desktop_click(point=[640, 360])
+            self.assertEqual(clicks(fake)[-1][1:3], (1280, 720))
+            a._tool_desktop_screenshot()
+            a._tool_desktop_click(box=[100, 100, 200, 140])
+            self.assertEqual(clicks(fake)[-1][1:3], (300, 240))
+            a._tool_desktop_screenshot()
+            a._tool_desktop_click(box_2d=[500, 500, 500, 500])   # y 먼저, 0~1000 → 이미지 가운데
+            self.assertEqual(clicks(fake)[-1][1:3], (1280, 720))
+            a._tool_desktop_screenshot()
+            a._tool_desktop_click(coordinate="(10, 20)")
+            self.assertEqual(clicks(fake)[-1][1:3], (20, 40))
+        obs = a._tool_desktop_zoom(x=640, y=360)
+        self.assertIn("확대 화면", obs)
+        self.assertEqual(len(a._screen), 1)
+        with self.assertRaises(agent_mod.ToolError):
+            a._tool_desktop_click(point=[1, 2, 3])
+        self.assertIn("desktop_zoom", agent_mod.DESKTOP_ACTION_DOC)
+
+
 if __name__ == "__main__":
     unittest.main()

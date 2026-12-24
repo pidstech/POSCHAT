@@ -42,6 +42,8 @@ PATCH_CHANGED = 0.06     # 그 둘레에서 이 비율보다 많이 바뀌면 '�
 STILL_MAX = 2.0          # 동작 뒤 화면이 멈추기를 기다리는 최대 시간(초)
 THUMB_EDGE = 256         # 화면 변화 비교용 작은 그림의 긴 변
 MAX_ELEMENTS = 40        # 화면 메모에 붙이는 요소 수
+ZOOM_MAX = 4.0           # 확대 화면은 4배까지 키운다
+ZOOM_IN_ROW = 3          # 동작 없이 확대만 연달아 이만큼
 
 
 class DesktopError(Exception):
@@ -52,18 +54,39 @@ class StaleScreen(DesktopError):
     """모델이 본 화면과 지금 화면이 달라 동작하지 않았다. 에이전트가 새 화면을 찍어 붙인다."""
 
 
-def fit(width, height, edge=MAX_EDGE):
-    """화면 크기를 긴 변 edge 이하로 줄인 크기(비율 유지, 늘리지 않음)."""
-    scale = min(1.0, edge / max(width, height, 1))
-    return max(1, int(round(width * scale))), max(1, int(round(height * scale)))
+def fit(width, height, edge=MAX_EDGE, multiple=0, upscale=1.0):
+    """화면 크기를 긴 변 edge 이하로 줄인 크기(비율 유지). upscale>1이면 그 배수까지 키운다(확대 화면).
+    2.9.13 multiple: 가로·세로를 그 배수로 맞춘다(Qwen2.5-VL·UI-TARS는 28픽셀 칸으로 다시 줄이므로, 미리 맞춰 보내면
+    모델이 답하는 픽셀 좌표가 우리 이미지 좌표와 똑같다)."""
+    scale = min(float(upscale), edge / max(width, height, 1))
+    w, h = max(1, int(round(width * scale))), max(1, int(round(height * scale)))
+    if multiple:
+        w = max(multiple, int(w // multiple) * multiple)
+        h = max(multiple, int(h // multiple) * multiple)
+    return w, h
+
+
+def coord_profile(model):
+    """2.9.13: 로컬 비전 모델마다 학습된 좌표 형식. → {"coords": "pixel"|"norm1000", "multiple": 0|28}
+    - Qwen3·Qwen3-VL·Qwen3.5: 가로·세로 0~1000 비율 좌표
+    - Qwen2.5-VL·Qwen2-VL·UI-TARS: smart_resize(28픽셀 칸)한 이미지의 픽셀 좌표 → 이미지를 28 배수로 맞춰 보낸다
+      (EschatiaLabs/localdive(Apache-2.0) grounding/qwen25_vl.py의 관찰을 따랐다)
+    - 그 밖(Gemma·LLaVA·Claude·GPT 등): 보낸 이미지의 픽셀 좌표"""
+    name = str(model or "").lower().rsplit("/", 1)[-1]
+    if name.startswith(("qwen3", "qwen-3")):
+        return {"coords": "norm1000", "multiple": 0}
+    if name.startswith(("qwen2.5vl", "qwen2.5-vl", "qwen2-vl", "qwen2vl")) or "ui-tars" in name or "uitars" in name:
+        return {"coords": "pixel", "multiple": 28}
+    return {"coords": "pixel", "multiple": 0}
 
 
 class DesktopAgent:
     """에이전트 한 번 실행(Agent.run) 동안의 데스크톱 조작 상태."""
 
     def __init__(self, backend, on_progress=None, cancelled=lambda: False, paused=None, coords="pixel", edge=MAX_EDGE,
-                 confirm=None):
+                 confirm=None, multiple=0):
         self.backend = backend
+        self.multiple = int(multiple or 0)   # 2.9.13: 이미지 가로·세로를 이 배수로(coord_profile)
         self.confirm = confirm            # 2.9.13: (제목, 내용) -> bool. 위험 동작만 묻는다. None이면 위험 동작은 하지 않는다
         self.coords = coords if coords in COORD_MODES else "pixel"
         self.edge = int(edge or MAX_EDGE)
@@ -88,6 +111,9 @@ class DesktopAgent:
         self._esc_at = 0.0
         self.asking = False               # 확인 창을 띄운 동안(사용자가 그 창을 누르는 것은 개입이 아니다)
         self.confirms = 0
+        self.zoomed = False               # 2.9.13: 지금 모델이 보는 것이 확대 화면인지
+        self._zooms = 0
+        self._mon_rect = None             # 보는 모니터 전체(확대해도 그대로)
         self._lock = threading.Lock()
 
     # ---- 시작·끝 ----
@@ -248,7 +274,9 @@ class DesktopAgent:
         else:
             sw, sh = self.backend.screen_size()
             self.origin = (0, 0)
-        iw, ih = fit(sw, sh, self.edge)
+        iw, ih = fit(sw, sh, self.edge, self.multiple)
+        self._mon_rect = rect or (0, 0, sw, sh)
+        self.zoomed, self._zooms = False, 0
         if self._has("capture_raw"):
             raw = self.backend.capture_raw(iw, ih, rect)
             png = desktop_win.png_rgb(iw, ih, desktop_win.bgra_to_rgb(raw))
@@ -307,6 +335,58 @@ class DesktopAgent:
 
     def capture_b64(self, monitor=None):
         png, note = self.capture(monitor)
+        return ("image/png", base64.b64encode(png).decode("ascii")), note
+
+    def zoom(self, x, y, size=None):
+        """2.9.13: (x, y) 둘레를 크게 찍어 보여 준다(작은 글자·아이콘을 정확히 누르게). 이후 좌표는 확대 이미지 기준이고,
+        다음 동작을 하면 전체 화면으로 돌아간다. 생각의 출처: saadkamal/opensky(MIT) app/zoom.js,
+        walidboulanouar/freefall(MIT) brain/loop.py의 inspect — 코드는 새로 썼다."""
+        self._check_stop()
+        self._wait_user()
+        if self._zooms >= ZOOM_IN_ROW:
+            raise DesktopError(f"확대는 동작 없이 {ZOOM_IN_ROW}번까지입니다. 지금 화면으로 판단하세요.")
+        if not (self._has("capture_raw") or self._has("capture")):
+            raise DesktopError("이 화면은 확대할 수 없습니다.")
+        cx, cy = self._pt(x, y)
+        iw, ih = self.image_size
+        sw, sh = self.screen
+        if size in (None, ""):
+            rw = max(64, sw // 4)
+        else:
+            try:
+                fsize = float(size)
+            except (TypeError, ValueError):
+                raise DesktopError("size는 확대할 영역의 너비(지금 좌표 단위)입니다.")
+            rw = int(fsize * (sw / 1000 if self.coords == "norm1000" else sw / iw))
+        rw = max(64, min(rw, sw))
+        rh = max(48, min(sh, int(rw * sh / max(sw, 1))))
+        mx0, my0, mx1, my1 = self._mon_rect or (0, 0, sw, sh)
+        x0 = min(max(mx0, cx - rw // 2), mx1 - rw)
+        y0 = min(max(my0, cy - rh // 2), my1 - rh)
+        region = (x0, y0, x0 + rw, y0 + rh)
+        zw, zh = fit(rw, rh, self.edge, self.multiple, upscale=ZOOM_MAX)
+        import desktop_win
+
+        if self._has("capture_raw"):
+            raw = self.backend.capture_raw(zw, zh, region)
+            png = desktop_win.png_rgb(zw, zh, desktop_win.bgra_to_rgb(raw))
+        else:
+            raw, png = None, self.backend.capture(zw, zh, region)
+        self._raw, self._rect = raw, region
+        self.origin, self.screen, self.image_size = (x0, y0), (rw, rh), (zw, zh)
+        self.zoomed = True
+        self._zooms += 1
+        self.user_touched = False
+        if self._has("foreground"):
+            self._fg = self._call("foreground")
+        scale = zw / rw
+        unit = "0~1000 비율 좌표" if self.coords == "norm1000" else "픽셀 좌표"
+        note = (f"확대 화면: 실제 {rw}x{rh} 영역을 {zw}x{zh}({scale:.1f}배)로 보여 줍니다. 다음 동작의 좌표는 이 확대 이미지 기준"
+                f"({unit})입니다. 동작을 하면 전체 화면으로 돌아갑니다.")
+        return png, note + self._element_note(region)
+
+    def zoom_b64(self, x, y, size=None):
+        png, note = self.zoom(x, y, size)
         return ("image/png", base64.b64encode(png).decode("ascii")), note
 
     def _to_model(self, sx, sy):

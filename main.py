@@ -2492,12 +2492,14 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             elif info.get("action") == "confirm":
                 self._push({"type": "status", "thread_id": thread_id, "text": f"🖥 {info.get('summary', '')} — 확인을 기다립니다"})
 
-        coords = "norm1000" if local_model.lower().startswith(("qwen3", "qwen3.5")) else "pixel"
+        profile = desktop_agent.coord_profile(local_model) if local_model else {"coords": "pixel", "multiple": 0}
+        coords = profile["coords"]   # 2.9.13: 모델마다 학습된 좌표 형식(Qwen2.5-VL·UI-TARS는 28픽셀 칸에 맞춘 이미지)
         # 2.9.13: 되돌리기 어려운 동작만 실행 전에 묻는다(kind "desktop"은 설정과 관계없이 매번 묻는다)
         return desktop_agent.DesktopAgent(desktop_win.WinDesktop(), on_progress=progress, cancelled=lambda: not alive(),
                                           coords=coords,
                                           edge=desktop_agent.LOCAL_EDGE if local_model else desktop_agent.MAX_EDGE,
-                                          confirm=lambda title, detail: self._confirm(thread_id, "desktop", title, detail, alive))
+                                          confirm=lambda title, detail: self._confirm(thread_id, "desktop", title, detail, alive),
+                                          multiple=profile["multiple"])
 
     def _confirm(self, thread_id, kind, title, detail, alive, session_allow=None, strict=False):
         """kind: edit(파일 수정)·run(명령·외부 도구)·write(커넥터 쓰기)는 설정으로 자동 허용할 수 있고,

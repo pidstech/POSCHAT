@@ -100,6 +100,7 @@ DESKTOP_ACTION_DOC = (
     '{"action": "desktop_click", "x": 640, "y": 360, "button": "left", "double": false, "target": "보내기 버튼"}  화면 좌표 누르기 '
     '(button: left|right|middle, target: 누르는 것이 무엇인지 짧게)\n'
     '{"action": "desktop_click", "element": 4, "target": "저장 버튼"}  화면 메모의 요소 번호(#4)로 누르기 — 목록에 있으면 좌표보다 정확합니다\n'
+    '{"action": "desktop_zoom", "x": 640, "y": 360}  그 둘레를 크게 확대해 보기 (작은 글자·아이콘을 정확히 누를 때. 이후 좌표는 확대 이미지 기준)\n'
     '{"action": "desktop_type", "text": "넣을 글"}  지금 입력 커서가 있는 곳에 글 입력 (\\n은 Enter). 먼저 입력 칸을 누르세요\n'
     '{"action": "desktop_key", "keys": "ctrl+s"}  키·단축키 누르기 (예: enter, esc, tab, alt+tab, ctrl+c, win, win+r, ctrl+shift+esc)\n'
     '{"action": "desktop_scroll", "x": 640, "y": 360, "direction": "down", "amount": 3}  그 위치에서 스크롤 (up|down|left|right, 1~15칸)\n'
@@ -114,7 +115,8 @@ DESKTOP_RULE = ("- 컴퓨터 조작: [진행 기록]의 마지막 단계 뒤에 
                 "누를 곳의 가운데를 고르세요. 한 단계에 한 동작만 하고, 다음 단계에서 새 화면으로 결과를 확인하세요. "
                 "예상과 다르면 같은 동작을 되풀이하지 말고 다른 방법(단축키·창 전환·검색)을 쓰세요.\n"
                 "- 프로그램을 열 때는 desktop_key로 win을 누르고 이름을 입력한 뒤 enter가 가장 확실합니다. 창 전환은 desktop_windows → desktop_focus.\n"
-                "- 화면 메모에 앞 창의 요소 목록(#번호)이 있으면 desktop_click의 element로 누르는 것이 좌표보다 정확합니다.\n"
+                "- 화면 메모에 앞 창의 요소 목록(#번호)이 있으면 desktop_click의 element로 누르는 것이 좌표보다 정확합니다. "
+                "누를 곳이 작거나 헷갈리면 desktop_zoom으로 확대해 본 뒤 확대 이미지 좌표로 누르세요.\n"
                 "- 보통 동작은 바로 실행되지만, 되돌리기 어려운 동작(보내기·삭제·결제·설치·터미널 명령 실행·비밀번호 입력·창 닫기)은 "
                 "앱이 실행 직전에 사용자에게 확인을 받습니다. 그래도 그런 일은 [목표]가 분명히 요청한 경우에만 하고, 애매하면 하지 말고 "
                 "done으로 사용자에게 물으세요. 앱이 알아채지 못할 만한 되돌리기 어려운 동작이면 단계에 \"sensitive\": true를 붙이세요. "
@@ -1223,7 +1225,7 @@ class Agent:
         persona = getattr(self, "persona", None)
         if not persona or persona.get("permission") != "read" or not isinstance(name, str):
             return False
-        return name in self.READ_ONLY_BLOCKED or (name.startswith("desktop_") and name not in ("desktop_screenshot", "desktop_windows"))
+        return name in self.READ_ONLY_BLOCKED or (name.startswith("desktop_") and name not in ("desktop_screenshot", "desktop_windows", "desktop_zoom"))
 
     def _known_actions(self):
         return {n[len("_tool_"):] for n in dir(self) if n.startswith("_tool_")} | {"done"}
@@ -1760,17 +1762,80 @@ class Agent:
         self.on_tool(f"🖥 {label} {obs.splitlines()[0][:120]}", obs)
         return obs
 
+    def _desktop_xy(self, x=None, y=None, point=None, box=None, bbox=None, box_2d=None, coordinate=None, bbox_2d=None):
+        """2.9.13: 로컬 모델이 익숙한 형식으로 답한 좌표를 x, y로. point·coordinate [x, y], box·bbox·bbox_2d
+        [x1, y1, x2, y2](가운데), box_2d [y1, x1, y2, x2](Gemini·Gemma식 0~1000, y가 먼저)."""
+        def nums(v, n):
+            if isinstance(v, str):
+                v = [t for t in v.replace("(", " ").replace(")", " ").replace("[", " ").replace("]", " ")
+                     .replace(",", " ").split() if t]
+            try:
+                vals = [float(t) for t in v]
+            except (TypeError, ValueError):
+                raise ToolError("좌표는 숫자 목록이어야 합니다.")
+            if len(vals) != n:
+                raise ToolError(f"좌표 숫자가 {n}개여야 합니다.")
+            return vals
+        if x is not None and y is not None:
+            return x, y
+        for v in (point, coordinate):
+            if v is not None:
+                return tuple(nums(v, 2))
+        for v in (box, bbox, bbox_2d):
+            if v is not None:
+                x1, y1, x2, y2 = nums(v, 4)
+                return (x1 + x2) / 2, (y1 + y2) / 2
+        if box_2d is not None:
+            y1, x1, y2, x2 = nums(box_2d, 4)
+            cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+            d = self.desktop
+            if d is not None and d.coords != "norm1000" and d.image_size:
+                cx, cy = cx * d.image_size[0] / 1000, cy * d.image_size[1] / 1000
+            return cx, cy
+        return x, y
+
     def _tool_desktop_screenshot(self, monitor=None, **_):
         return self._desktop_do("desktop_screenshot", None, monitor=monitor)
 
-    def _tool_desktop_click(self, x=None, y=None, button="left", double=False, element=None, target="", sensitive=False):
+    def _tool_desktop_click(self, x=None, y=None, button="left", double=False, element=None, target="", sensitive=False,
+                            point=None, box=None, bbox=None, box_2d=None, coordinate=None, bbox_2d=None):
+        if element in (None, ""):
+            x, y = self._desktop_xy(x, y, point, box, bbox, box_2d, coordinate, bbox_2d)
         return self._desktop_do("desktop_click", lambda d: d.click(x, y, button, bool(double), element=element,
                                                                    target=target, sensitive=bool(sensitive)))
 
-    def _tool_desktop_move(self, x, y):
+    def _tool_desktop_zoom(self, x=None, y=None, size=None, point=None, box=None, bbox=None, box_2d=None,
+                           coordinate=None, bbox_2d=None):
+        """2.9.13: 확대 화면을 다음 단계에 붙인다(동작 횟수에 세지 않는다)."""
+        import desktop_agent
+
+        if self.desktop is None:
+            raise ToolError("컴퓨터 조작이 꺼져 있습니다.")
+        if box is not None or bbox is not None or bbox_2d is not None:   # 영역을 주면 그 너비로
+            try:
+                b = [float(t) for t in (box or bbox or bbox_2d)]
+                size = size or abs(b[2] - b[0]) * 1.5
+            except (TypeError, ValueError, IndexError):
+                pass
+        x, y = self._desktop_xy(x, y, point, box, bbox, box_2d, coordinate, bbox_2d)
+        try:
+            image, note = self.desktop.zoom_b64(x, y, size)
+        except desktop_agent.DesktopError as e:
+            raise ToolError(str(e))
+        except OSError as e:
+            raise ToolError(f"화면을 확대하지 못했습니다: {e}")
+        self._screen = [image]
+        obs = "확대 화면을 이미지로 붙였습니다. " + note
+        self.on_tool(f"🔍 desktop_zoom ({x}, {y})", obs)
+        return obs
+
+    def _tool_desktop_move(self, x=None, y=None, point=None, coordinate=None):
+        x, y = self._desktop_xy(x, y, point=point, coordinate=coordinate)
         return self._desktop_do("desktop_move", lambda d: d.move(x, y))
 
-    def _tool_desktop_drag(self, x, y, to_x, to_y, sensitive=False, target=""):
+    def _tool_desktop_drag(self, x=None, y=None, to_x=None, to_y=None, sensitive=False, target="", point=None, to_point=None):
+        x, y = self._desktop_xy(x, y, point=point)
+        to_x, to_y = self._desktop_xy(to_x, to_y, point=to_point)
         return self._desktop_do("desktop_drag", lambda d: d.drag(x, y, to_x, to_y, sensitive=bool(sensitive), target=target))
 
     def _tool_desktop_type(self, text, sensitive=False):
@@ -1779,7 +1844,11 @@ class Agent:
     def _tool_desktop_key(self, keys, sensitive=False):
         return self._desktop_do("desktop_key", lambda d: d.key(keys, sensitive=bool(sensitive)))
 
-    def _tool_desktop_scroll(self, x, y, direction="down", amount=3):
+    def _tool_desktop_scroll(self, x=None, y=None, direction="down", amount=3, point=None):
+        x, y = self._desktop_xy(x, y, point=point)
+        return self._desktop_scroll(x, y, direction, amount)
+
+    def _desktop_scroll(self, x, y, direction="down", amount=3):
         return self._desktop_do("desktop_scroll", lambda d: d.scroll(x, y, direction, amount))
 
     def _tool_desktop_wait(self, seconds=2):
