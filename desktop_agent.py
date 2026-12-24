@@ -159,6 +159,11 @@ class DesktopAgent:
                 self.stopped = reason
         self._emit(action="stop", status="stopped", summary=reason)
 
+    @property
+    def platform_hint(self):
+        import desktop_backend
+        return desktop_backend.hint(self.backend)
+
     def user_input(self, kind):
         """2.9.13: 백엔드가 사람이 직접 쓴 마우스·키보드를 알린다(kind: mouse·click·key·esc)."""
         if self.asking or self.stopped:
@@ -515,6 +520,7 @@ class DesktopAgent:
         info = self._call("window_info", hwnd, default=None) or {}
         focused = self._call("focused_element") if action == "type" else None
         risk = desktop_safety.assess(action, keys=keys, text=text, target=target, app=info.get("app", ""),
+                                     mac=getattr(self.backend, "name", "") == "macOS",
                                      title=info.get("title", ""), focused=focused, sensitive=bool(sensitive),
                                      model_target=str(model_target or ""))
         if risk is None:
@@ -664,8 +670,9 @@ class DesktopAgent:
     def key(self, keys, sensitive=False):
         import desktop_win
 
+        parse = getattr(self.backend, "parse_keys", None) or desktop_win.parse_keys   # 2.9.13: macOS·X11은 자기 키 표
         try:
-            combo = desktop_win.parse_keys(keys)
+            combo = parse(keys)
         except ValueError as e:
             raise DesktopError(str(e))
         self._guard("key", {"keys": str(keys).lower()})

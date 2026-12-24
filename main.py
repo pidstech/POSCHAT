@@ -584,7 +584,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             "default_chat_completions_url": api.DEFAULT_CHAT_COMPLETIONS_URL,
             "credit": self._credit,
             "po_available": stt.available()[0],
-            "desktop_supported": __import__("desktop_win").SUPPORTED,   # 2.5 컴퓨터 조작(Windows)
+            "desktop_supported": __import__("desktop_backend").supported(),   # 2.5 컴퓨터 조작(2.9.13: Windows·macOS·Linux X11)
             "desktop_available": self._desktop_available(),
             "voice": {"available": stt.available()[0], "options": self._voice_options()},   # 2.6 음성 입출력
         }
@@ -2188,13 +2188,25 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
     # ---- 대화 실행 ----
 
     def _desktop_available(self):
-        """2.5 컴퓨터 조작을 쓸 수 있는지: Windows이고 기능을 켰을 때."""
-        import desktop_win
-        return desktop_win.SUPPORTED and connectors.feature_enabled(self._config, "desktop")
+        """2.5 컴퓨터 조작을 쓸 수 있는지: 지원하는 운영체제(2.9.13: Windows·macOS·Linux X11)이고 기능을 켰을 때."""
+        import desktop_backend
+        return desktop_backend.supported() and connectors.feature_enabled(self._config, "desktop")
 
     def _desktop_refusal(self, thread_model):
         if not self._desktop_available():
-            return "컴퓨터 조작은 Windows에서 설정 → 기능의 '컴퓨터 조작'을 켜야 쓸 수 있습니다."
+            import desktop_backend
+            ok, why = desktop_backend.availability()
+            if not ok and why:
+                return f"이 컴퓨터에서는 컴퓨터 조작을 쓸 수 없습니다: {why}"
+            return "컴퓨터 조작은 설정 → 기능의 '컴퓨터 조작'을 켜야 쓸 수 있습니다."
+        if sys.platform == "darwin":   # 2.9.13 macOS: 손쉬운 사용·화면 기록 권한부터(없으면 묻고 설정을 연다)
+            import desktop_mac
+            try:
+                why = desktop_mac.MacDesktop().check_ready()
+            except Exception as e:   # noqa: BLE001
+                why = f"macOS 컴퓨터 조작을 준비하지 못했습니다: {e}"
+            if why:
+                return why
         # 2.6: 로컬 모델도 조작한다(이미지를 읽는 모델이어야 한다)
         local_model, why = self._desktop_local(thread_model)
         if why:
@@ -2474,7 +2486,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         """2.5: 이번 실행의 컴퓨터 조작(desktop_agent). 진행 상황은 채팅 상태 줄에 보인다.
         2.6: 로컬 모델이 맡으면 이미지를 조금 줄이고(LOCAL_EDGE), Qwen3 계열은 0~1000 비율 좌표로 답하게 한다."""
         import desktop_agent
-        import desktop_win
+        import desktop_backend
 
         verbs = {"click": "누르는 중", "type": "입력하는 중", "key": "키 누르는 중", "drag": "끄는 중"}
 
@@ -2495,7 +2507,7 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
         profile = desktop_agent.coord_profile(local_model) if local_model else {"coords": "pixel", "multiple": 0}
         coords = profile["coords"]   # 2.9.13: 모델마다 학습된 좌표 형식(Qwen2.5-VL·UI-TARS는 28픽셀 칸에 맞춘 이미지)
         # 2.9.13: 되돌리기 어려운 동작만 실행 전에 묻는다(kind "desktop"은 설정과 관계없이 매번 묻는다)
-        return desktop_agent.DesktopAgent(desktop_win.WinDesktop(), on_progress=progress, cancelled=lambda: not alive(),
+        return desktop_agent.DesktopAgent(desktop_backend.make(), on_progress=progress, cancelled=lambda: not alive(),
                                           coords=coords,
                                           edge=desktop_agent.LOCAL_EDGE if local_model else desktop_agent.MAX_EDGE,
                                           confirm=lambda title, detail: self._confirm(thread_id, "desktop", title, detail, alive),
@@ -2591,8 +2603,8 @@ def selftest():
     ok = lab_results.to_number("1.5") == (1.5, "ok") and "data-poschat-id" in browser_agent.SNAPSHOT_SCRIPT \
         and lab_store.SCHEMA_VERSION >= 1 and code_agent.APPROVALS
     lines.append(f"lab-agents: {'OK' if ok else 'FAIL'}")
-    import desktop_win   # 2.5 컴퓨터 조작: Windows면 화면을 한 번 작게 찍어 본다
-    lines.append(f"desktop: {desktop_win.selfcheck()}")
+    import desktop_backend   # 2.5 컴퓨터 조작(2.9.13: 운영체제마다 백엔드를 불러 본다)
+    lines.append(f"desktop: {desktop_backend.selfcheck()}")
     # 1.17: Adaptive AI 모듈이 함께 묶였는지(로컬 AI가 없어도 라우터·검증기는 돈다)
     import adaptive_router
     import local_ai

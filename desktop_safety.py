@@ -16,10 +16,15 @@ control/gate.rs, walidboulanouar/freefall(MIT) decide/local.py, BOT-HARI-01/open
 import re
 
 # 앞에 있는 프로그램 종류(실행 파일 이름, 소문자)
-TERMINAL_APPS = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe",
+TERMINAL_APPS = {"terminal", "iterm2", "warp", "ghostty", "gnome-terminal-server", "gnome-terminal", "konsole",
+                 "xterm", "kitty", "alacritty", "tilix", "terminator", "xfce4-terminal", "wezterm", "urxvt", "st",
+                 "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "conhost.exe",
                  "openconsole.exe", "mintty.exe", "bash.exe", "wsl.exe", "putty.exe", "kitty.exe", "alacritty.exe",
                  "wezterm-gui.exe", "mobaxterm.exe", "tabby.exe", "hyper.exe"}
-MESSAGE_APPS = {"kakaotalk.exe", "slack.exe", "teams.exe", "ms-teams.exe", "discord.exe", "telegram.exe",
+MESSAGE_APPS = {"kakaotalk", "slack", "microsoft teams", "teams-for-linux", "discord", "telegram", "telegram-desktop",
+                "telegramdesktop", "whatsapp", "line", "signal", "mail", "microsoft outlook", "messages", "thunderbird",
+                "evolution", "zoom.us", "wechat", "naver works",
+                "kakaotalk.exe", "slack.exe", "teams.exe", "ms-teams.exe", "discord.exe", "telegram.exe",
                 "whatsapp.exe", "line.exe", "signal.exe", "outlook.exe", "olk.exe", "thunderbird.exe", "hxoutlook.exe",
                 "mailspring.exe", "zoom.exe", "skype.exe", "wechat.exe", "weixin.exe", "naverworks.exe", "jandi.exe",
                 "flow.exe", "dooray.exe", "messenger.exe"}
@@ -82,7 +87,7 @@ def risky_name(name):
 
 
 def app_kind(app):
-    app = str(app or "").lower().rsplit("\\", 1)[-1]
+    app = str(app or "").lower().rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
     if app in TERMINAL_APPS:
         return "terminal"
     if app in MESSAGE_APPS:
@@ -101,12 +106,14 @@ class Risk:
         return f"Risk({self.category!r}, {self.reason!r})"
 
 
-def assess(action, *, keys="", text="", target=None, app="", title="", focused=None, sensitive=False, model_target=""):
+def assess(action, *, keys="", text="", target=None, app="", title="", focused=None, sensitive=False, model_target="",
+           mac=False):
     """동작 하나를 보고 확인이 필요하면 Risk, 아니면 None.
 
     action: click·drag·key·type. target: 누를 곳의 UI 요소 {"name", "role", "password"}(모르면 None).
     app/title: 지금 앞에 있는(또는 누를 곳의) 창의 프로그램·제목. focused: 입력 칸 {"password": bool}.
     sensitive: 모델이 스스로 위험하다고 표시함. model_target: 모델이 적은 누를 곳 설명(판정에는 묻는 쪽으로만 쓴다).
+    mac: macOS면 cmd가 Windows·Linux의 ctrl 자리다(cmd+q·cmd+enter·Finder의 cmd+delete).
     """
     kind = app_kind(app)
     if action in ("click", "drag"):
@@ -119,6 +126,11 @@ def assess(action, *, keys="", text="", target=None, app="", title="", focused=N
         mods, last = set(combo[:-1]), (combo[-1] if combo else "")
         last = {"return": "enter", "del": "delete", "control": "ctrl", "escape": "esc"}.get(last, last)
         mods = {{"control": "ctrl"}.get(m, m) for m in mods}
+        if mac:
+            if last == "delete" or last == "backspace":
+                if "cmd" in mods and str(app).lower() == "finder":
+                    return Risk("delete", "Finder에서 고른 항목을 휴지통으로 옮깁니다" + ("(옵션을 누르면 바로 지움)." if "alt" in mods else "."))
+            mods = {"ctrl" if m in ("cmd", "command", "win") else m for m in mods}
         if last == "f4" and "alt" in mods:
             return Risk("close", "Alt+F4로 지금 창(또는 Windows 종료 창)을 닫습니다. 저장하지 않은 내용이 사라질 수 있습니다.")
         if last == "q" and "ctrl" in mods:

@@ -109,12 +109,13 @@ DESKTOP_ACTION_DOC = (
     '{"action": "desktop_wait", "seconds": 2}  기다리기 (프로그램이 열리거나 불러오는 동안, 최대 10초)\n'
     '{"action": "desktop_windows"}  열린 창 목록(창 id·제목·프로그램)\n'
     '{"action": "desktop_focus", "window": "창 id 또는 제목 일부"}  그 창을 앞으로 가져오기')
+DESKTOP_WIN_HINT = "프로그램을 열 때는 desktop_key로 win을 누르고 이름을 입력한 뒤 enter가 가장 확실합니다. 창 전환은 desktop_windows → desktop_focus."
 DESKTOP_COORDS = {"pixel": "좌표는 그 이미지의 픽셀 기준(왼쪽 위 0,0)이며",
                   "norm1000": "좌표는 이미지 크기와 관계없이 가로·세로를 0~1000으로 나눈 비율 좌표(왼쪽 위 0,0 · 오른쪽 아래 1000,1000)이며"}
 DESKTOP_RULE = ("- 컴퓨터 조작: [진행 기록]의 마지막 단계 뒤에 붙인 이미지가 지금 화면입니다. {coords}, "
                 "누를 곳의 가운데를 고르세요. 한 단계에 한 동작만 하고, 다음 단계에서 새 화면으로 결과를 확인하세요. "
                 "예상과 다르면 같은 동작을 되풀이하지 말고 다른 방법(단축키·창 전환·검색)을 쓰세요.\n"
-                "- 프로그램을 열 때는 desktop_key로 win을 누르고 이름을 입력한 뒤 enter가 가장 확실합니다. 창 전환은 desktop_windows → desktop_focus.\n"
+                "- {platform}\n"
                 "- 화면 메모에 앞 창의 요소 목록(#번호)이 있으면 desktop_click의 element로 누르는 것이 좌표보다 정확합니다. "
                 "누를 곳이 작거나 헷갈리면 desktop_zoom으로 확대해 본 뒤 확대 이미지 좌표로 누르세요.\n"
                 "- 보통 동작은 바로 실행되지만, 되돌리기 어려운 동작(보내기·삭제·결제·설치·터미널 명령 실행·비밀번호 입력·창 닫기)은 "
@@ -1177,6 +1178,7 @@ class Agent:
             "[규칙]\n" + RULES + ("\n" + WEB_RULE if self.web else "") + ("\n" + MCP_RULE if self.mcp_servers else "")
             + ("\n" + BROWSER_RULE if self.browser else "")
             + ("\n" + DESKTOP_RULE.replace("{coords}", DESKTOP_COORDS.get(getattr(self.desktop, "coords", "pixel"), DESKTOP_COORDS["pixel"]))
+               .replace("{platform}", getattr(self.desktop, "platform_hint", "") or DESKTOP_WIN_HINT)
                if self.desktop is not None else "")
             + "\n" + connectors.UNTRUSTED_RULE
             + ("\n" + AI_MEMORY_RULE.format(name=self.ai_memory.server.name) if self.ai_memory else ""),

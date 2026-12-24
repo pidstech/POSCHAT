@@ -34,7 +34,7 @@ AGENT_ACTIONS = {"list", "read", "search", "write", "edit", "run", "done", "reca
                  # agent를 가져오면 순환 import라 목록으로 두고, 시험(test_code_hardening_2_0)이 _tool_* 전부가 들었는지 확인한다.
                  "glob", "multi_edit", "job_output", "job_stop", "web_search", "web_fetch", "web_download", "paper_search",
                  # 2.5 컴퓨터 조작(desktop_agent)
-                 "desktop_screenshot", "desktop_click", "desktop_move", "desktop_drag", "desktop_type", "desktop_key",
+                 "desktop_screenshot", "desktop_zoom", "desktop_click", "desktop_move", "desktop_drag", "desktop_type", "desktop_key",
                  "desktop_scroll", "desktop_wait", "desktop_windows", "desktop_focus",
                  "pdf_ocr"}      # 2.9.11 스캔 PDF·사진 판독(2.9.11: 에이전트 우편 agent_mail은 뺐다)
 
