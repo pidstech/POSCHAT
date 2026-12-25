@@ -148,7 +148,7 @@ class FeedbackUiTests(unittest.TestCase):
             browser, page, errors = self.page(p)
             try:
                 self.close_modals(page)
-                page.click("#btn-research")
+                page.evaluate("pageOpen('research')")   # 2.9.14: 사이드바 버튼은 없앴다
                 page.wait_for_selector("#tool-view", state="visible")
                 self.assertTrue(page.is_visible("#sidebar"))
                 self.assertFalse(page.evaluate("document.querySelector('#app').classList.contains('collapsed')"))

@@ -1207,7 +1207,7 @@ async function showPluginDetail(name) {
 // 2.9.9: 플러그인은 사이드바 대신 연결·도구 창의 탭(사용자 요청). 예전 이름(showHub("plugins"))으로 불러도 그 탭이 열린다
 HUB_TABS.push({ id: "plugins", label: "플러그인", render: (panel) => renderPlugins(panel) });
 
-$("#btn-research").addEventListener("click", () => pageOpen("research"));
+$("#btn-research")?.addEventListener("click", () => pageOpen("research"));  // 2.9.14: 사이드바 버튼은 없앴다
 // 2.9.11: 자동화도 사이드바 대신 연결·도구 창의 탭(사용자 요청: 'lab이랑 자동화 패널에서 빼줘'). showHub("automation")도 이 탭을 연다
 HUB_TABS.push({ id: "automation", label: "자동화", render: (panel) => renderAutomation(panel) });
 
