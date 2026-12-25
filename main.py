@@ -5,6 +5,7 @@
 화면은 web/ 아래의 HTML/CSS/JS이고, JS는 window.pywebview.api.<메서드>로 Bridge를 호출한다.
 Python → JS 알림은 window.onBackendEvent(event)로 보낸다.
 """
+import copy
 import json
 import os
 import re
@@ -2335,7 +2336,10 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             if alive():
                 self._push({"type": "status", "thread_id": thread_id, "text": text})
 
+        tools_used = [0]
+
         def on_tool(summary, detail):
+            tools_used[0] += 1
             if alive():
                 self._add(thread_id, "tool", summary, detail=detail)
 
@@ -2425,13 +2429,35 @@ class Bridge(WorkspaceApi, BrowserApi, PaperApi, CodeApi, CodeAgentApi, SshApi, 
             own_search_keys=forced_api is None,
         )
         started, outcome = time.monotonic(), "done"
+        retry_history = copy.deepcopy(history)   # 2.9.14: 로컬 모델로 다시 돌릴 때 첫 시도가 고친 기록을 쓰지 않게
         try:
             if desktop_agent_ is not None:
                 desktop_agent_.start(hide_app=bool(self._config.get("desktop_hide_app", True)))
-            if command == "profile":
-                answer = agent.update_profile(task, attached)
-            else:
-                answer = agent.run(history, task, forced, attached)
+            try:
+                if command == "profile":
+                    answer = agent.update_profile(task, attached)
+                else:
+                    answer = agent.run(history, task, forced, attached)
+            except api.ServerUnreachable as e:
+                # 2.9.14: Cloud 서버(예: POSTECH GenAI 장애)에 닿지 못했고 아직 아무 도구도 실행하지 않았으면,
+                # 받아 둔 로컬 모델로 같은 요청을 다시 돌린다. 로컬 모델이 없으면 안내 문구(e)를 그대로 보여 준다.
+                # 컴퓨터 조작은 Cloud 모델 좌표 형식으로 준비했으므로 넘기지 않는다.
+                if engine is not None or external or desktop_agent_ is not None or tools_used[0] or not alive():
+                    raise
+                fallback, local_name = self._local_fallback_engine(
+                    lambda: not alive(),
+                    on_event=lambda ev: alive() and self._push({"type": "route", "thread_id": thread_id, **ev}),
+                    area="agent" if agent_mode and workspace else "chat")
+                if fallback is None:
+                    raise
+                where = "POSTECH GenAI 서버" if e.host == api.POSTECH_HOST else f"서버({e.host})"
+                self._add(thread_id, "tool", f"⚠ {where}에 연결할 수 없어 이 PC의 로컬 모델({local_name})로 대신 답합니다.",
+                          detail=str(e))
+                engine = agent.engine = fallback
+                if command == "profile":
+                    answer = agent.update_profile(task, attached)
+                else:
+                    answer = agent.run(retry_history, task, forced, attached)
             self._save_frontier_session(thread_id, engine)
             if alive():
                 extra = {}

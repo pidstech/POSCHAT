@@ -210,7 +210,7 @@ class UiSmokeTests(unittest.TestCase):
             browser, page, errors = self.open(p)
             try:
                 # 1.11: 연구 라이브러리는 PO노트처럼 사이드바에서 여는 본문 화면이다
-                page.click("#btn-research")
+                page.evaluate("pageOpen('research')")   # 2.9.14: 사이드바 버튼은 없앴다
                 page.wait_for_selector("#tool-view .tool-start")
                 self.assertTrue(page.is_hidden("#composer-wrap"))
                 self.assertEqual(page.inner_text("#chat-title"), "연구 라이브러리")
@@ -232,7 +232,6 @@ class UiSmokeTests(unittest.TestCase):
                 page.click("#btn-new")
                 page.wait_for_selector("#tool-view", state="hidden")
                 self.assertTrue(page.is_visible("#composer-wrap"))
-                self.assertFalse(page.locator("#btn-research").evaluate("b => b.classList.contains('active')"))
                 self.assertEqual(errors, [])
             finally:
                 browser.close()
@@ -363,15 +362,11 @@ class UiSmokeTests(unittest.TestCase):
             with sync_playwright() as p:
                 browser, page, errors = self.open(p, 390, 844)
                 try:
-                    for button, name in (("#btn-research", "research"),):   # 2.9.11: 자동화는 연결·도구 탭
-                        # 휴대폰에서는 사이드바가 서랍이다. 앱이 막 켜지며 다시 닫을 수 있어 열린 것을 확인하고 누른다
+                    for name in ("research",):   # 2.9.11: 자동화는 연결·도구 탭. 2.9.14: 라이브러리 버튼도 없다
+                        # 휴대폰에서는 사이드바가 서랍이다. 도구 화면을 열면 서랍을 닫는다
                         page.wait_for_function("typeof setCollapsed === 'function' && typeof S !== 'undefined' && !!S.config")
-                        for _ in range(10):
-                            page.evaluate("setCollapsed(false)")
-                            page.wait_for_timeout(200)
-                            if page.evaluate(f"!document.querySelector('{button}').closest('[inert]')"):
-                                break
-                        page.click(button)
+                        page.evaluate("setCollapsed(false)")
+                        page.evaluate(f"pageOpen('{name}')")
                         page.wait_for_selector("#tool-view .po-tabs")
                         self.assertTrue(page.evaluate("document.querySelector('#app').classList.contains('collapsed')"))
                         overflow = page.evaluate("document.querySelector('#tool-view').scrollWidth - document.querySelector('#tool-view').clientWidth")
@@ -493,7 +488,7 @@ class UiSmokeTests(unittest.TestCase):
                                        "document.querySelector('#toast').textContent.includes('http·https')")
                 # 도구 화면으로 가면 막대를 숨기고, 돌아오면 다시 보인다
                 page.evaluate("document.querySelector('#btn-expand').hidden || document.querySelector('#btn-expand').click()")  # 1.19: 도구 화면은 사이드바를 접지 않는다
-                page.click("#btn-research")
+                page.evaluate("pageOpen('research')")   # 2.9.14: 사이드바 버튼은 없앴다
                 page.wait_for_selector("#browser-bar", state="hidden")
                 page.evaluate("document.querySelector('#btn-expand').hidden || document.querySelector('#btn-expand').click()")  # 1.19: 도구 화면은 사이드바를 접지 않는다
                 page.click("#btn-new")

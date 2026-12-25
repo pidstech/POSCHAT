@@ -157,6 +157,62 @@ class ApiError(Exception):
     pass
 
 
+class ServerUnreachable(ApiError):
+    """2.9.14: 서버에 연결 자체를 못 했다(연결 시간 초과·거부·주소 못 찾음). 요청이 서버에 닿지 않았으므로
+    다른 모델(로컬)로 다시 보내도 중복 실행이 아니다. host: 연결하지 못한 서버 이름."""
+
+    def __init__(self, message, host=""):
+        super().__init__(message)
+        self.host = host
+
+
+POSTECH_HOST = "genai.postech.ac.kr"
+
+
+def _internet_ok(timeout=4):
+    """다른 사이트에는 닿는지(사용자 인터넷이 끊겼는지, 그 서버만 안 되는지 가리려고)."""
+    for url in ("https://www.postech.ac.kr/", "https://pidstech.com/"):
+        try:
+            requests.head(url, timeout=timeout, allow_redirects=False)
+            return True
+        except requests.RequestException:
+            continue
+    return False
+
+
+_NO_CONNECT_MARKS = ("NewConnectionError", "NameResolutionError", "Failed to resolve", "getaddrinfo failed",
+                     "Name or service not known", "Connection refused", "actively refused", "No route to host",
+                     "Network is unreachable")
+
+
+def _never_connected(error):
+    """연결을 맺기 전에 실패했는지(요청이 서버에 닿지 않았는지)."""
+    if isinstance(error, requests.exceptions.SSLError):
+        return False
+    if isinstance(error, requests.exceptions.ConnectTimeout):
+        return True
+    return any(mark in str(error) for mark in _NO_CONNECT_MARKS)
+
+
+def unreachable_message(host, detail=""):
+    """연결 실패를 사람이 알아들을 안내로. 원래 오류는 끝에 짧게 붙인다(문의할 때 쓰게)."""
+    online = _internet_ok()
+    if host == POSTECH_HOST:
+        if online:
+            head = ("POSTECH GenAI 서버(genai.postech.ac.kr)가 응답하지 않습니다. 다른 사이트는 열리므로 학교 서버의 "
+                    "점검이나 장애로 보입니다. 잠시 뒤 다시 보내거나, 그동안 입력란의 대화 모델을 로컬 모델이나 "
+                    "Claude·ChatGPT 같은 다른 모델로 바꿔 쓰세요.")
+        else:
+            head = ("POSTECH GenAI 서버에 연결하지 못했습니다. 이 PC의 인터넷 연결이 끊긴 것 같습니다. 연결을 확인한 뒤 "
+                    "다시 보내거나, 인터넷 없이 쓰려면 입력란의 대화 모델을 로컬 모델로 바꾸세요.")
+    elif online:
+        head = f"서버({host})가 응답하지 않습니다. 서버 쪽 장애일 수 있습니다. 잠시 뒤 다시 보내거나 다른 모델을 고르세요."
+    else:
+        head = "서버에 연결하지 못했습니다. 이 PC의 인터넷 연결을 확인하세요."
+    detail = " ".join(str(detail).split())
+    return head + (f"\n\n(네트워크 오류: {detail[:240]})" if detail else "")
+
+
 # 호출이 끝날 때마다 on_usage(mode, model, usage)를 부른다. usage는 서버가 알려 준 토큰 수
 # {"input_tokens", "output_tokens"} 또는 None. 앱(main.py)이 storage.record_usage로 설정한다.
 on_usage = None
@@ -1306,6 +1362,11 @@ def _send(method, url, headers, data=None, timeout=60, stream=False, form=None, 
                 session.mount(f"https://{host}", _StrictCAAdapter(_aia_bundle(url, host)))
                 response = session.request(method, url, **kwargs)
                 _aia_sessions[host] = session
+    except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError) as e:
+        if not _never_connected(e):   # SSL 오류·주고받다 끊김은 요청이 닿았을 수 있어 예전처럼
+            raise ApiError(f"네트워크 오류: {e}") from e
+        # 2.9.14: 연결 자체가 안 됨(서버 장애·인터넷 끊김) — 안내 문구로, 앱이 로컬 모델로 다시 보낼 수 있게 따로 표시
+        raise ServerUnreachable(unreachable_message(host, e), host=host) from e
     except requests.RequestException as e:
         raise ApiError(f"네트워크 오류: {e}") from e
     _notify_credit(_credit(response.headers))

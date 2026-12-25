@@ -552,6 +552,27 @@ class AdaptiveApi:
                                               cancelled=cancelled, area_hint=area, light_model=self._adaptive_light_model(),
                                               frontier_session=(thread or {}).get("frontier_session"))
 
+    def _local_fallback_engine(self, cancelled, on_event=None, area=""):
+        """2.9.14: Cloud 서버(POSTECH GenAI 등)에 연결하지 못했을 때 대신 답할 로컬 모델 엔진. (엔진, 모델) 또는 (None, 이유).
+
+        간편 설정으로 기본 로컬 모델을 받아 두었고 Ollama가 켜져 있을 때만 쓴다(추가 설정 없이). Cloud로는 다시 보내지 않는다."""
+        model = self._adaptive()["local"].get("default_model") or ""
+        runtime = self._local_runtime()
+        runtime.forget()   # 방금 켠 Ollama도 보이게 상태를 새로 읽는다
+        candidate, reason = runtime.candidate(model)
+        if candidate is None:
+            return None, reason
+        if not candidate.memory_ok:
+            return None, f"메모리가 모자라 로컬 모델 '{model}'을(를) 돌릴 수 없음"
+
+        def no_cloud(*_a, **_k):
+            raise ApiError("Cloud 서버에 연결할 수 없어 로컬 모델로만 답합니다.")
+
+        engine = adaptive_engine.AdaptiveEngine(self._config, runtime, no_cloud, "", cloud_available=False,
+                                                mode="local:" + model, on_event=on_event, cancelled=cancelled,
+                                                area_hint=area)
+        return engine, model
+
     def _save_frontier_session(self, thread_id, engine):
         """이 대화의 프런티어 상담 기록(질문·답 앞부분, 최근 6개)을 대화에 남긴다. 다음 요청의 상담에 이어서 붙인다."""
         if engine is None or not engine.consults:
