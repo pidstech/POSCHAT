@@ -799,7 +799,7 @@ class RoomFlowTests(unittest.TestCase):
         self.assertEqual(seen["attached"], ["chart.png", "data.csv"])
         self.assertIn("받은 파일/chart.png", seen["task"])
         mine = storage.session_dir(member_thread)
-        self.assertEqual(seen["ws"], str(mine))
+        self.assertEqual(seen["ws"], str(mine.resolve()))
         self.assertTrue((mine / "받은 파일" / "chart.png").is_file())
         mine_answer = self.answered(member_thread)[-1]
         self.assertEqual(sorted(a["name"] for a in mine_answer["attachments"]), ["data.csv", "plot.png", "report.md"])

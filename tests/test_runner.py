@@ -70,7 +70,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(cmd[:3], ["/usr/bin/docker", "run", "--rm"])
         self.assertIn("--network", cmd)
         self.assertEqual(cmd[cmd.index("--network") + 1], "none")
-        self.assertIn(f"{self.ws}:/work", cmd)
+        self.assertIn(f"{self.ws.resolve()}:/work", cmd)
         self.assertEqual(cmd[cmd.index("--memory") + 1], "512m")
         self.assertEqual(seen["stdin"], "print(1)")
         self.assertIn("Docker python:3.12-slim", runner_mcp.preview("python", "python_run", {}, self.ws))

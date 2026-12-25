@@ -136,7 +136,7 @@ class SessionTests(unittest.TestCase):
             self.assertIsNone(self.bridge.code_agent_state()['running'])
             b = self.bridge.code_agent_start('둘째 폴더 작업')['task']['id']
             self.wait_for(lambda: len(roots) == 2)
-            self.assertEqual(set(roots), {str(self.ws), str(other)})
+            self.assertEqual(set(roots), {str(self.ws.resolve()), str(other.resolve())})
             self.assertEqual(self.bridge.code_agent_state()['running'], b)
             self.assertIn(a, self.bridge.code_agent_state()['running_tasks'])
             release.set()
