@@ -150,7 +150,7 @@ class RemoteHelperTests(unittest.TestCase):
         q.unlink(missing_ok=True)
         with self.assertRaises(FileNotFoundError):
             q.unlink()
-        self.assertEqual(root.resolve(), root)
+        self.assertEqual(root.resolve(), remote_fs.RPath(HOST, os.path.realpath(self.ws_path)))
 
     def test_git_and_project_info_run_on_the_server(self):
         git(self.ws_path, "init", "-q")

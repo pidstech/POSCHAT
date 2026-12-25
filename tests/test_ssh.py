@@ -177,7 +177,7 @@ class SshTests(unittest.TestCase):
         c = self.connect(f"student@127.0.0.1:{srv.port}", Answers({"암호": "pw-1234"}))
         sh = c.shell(str(self.ws), 100, 30)
         self.addCleanup(sh.close)
-        sh.write("pwd; stty size; echo T=$TERM\n")
+        sh.write("pwd -P; stty size; echo T=$TERM\n")
         out = []
         self.assertTrue(wait(lambda: out.append(sh.read() or "") or "T=xterm-256color" in "".join(out)), "".join(out))
         text = "".join(out)
