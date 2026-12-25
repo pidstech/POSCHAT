@@ -18,7 +18,7 @@ API: `POST signup|login {email,auth}` → `{token,email,features,expires}`, `GET
   서버가 비밀번호를 확인한 뒤 auth 방식으로 바꾼다(한 번만). `auth` 없이 비밀번호만 보내는 옛 앱은 `426`(업데이트 안내).
 - 확인이 필요한 곳: 로그인·탈퇴, 그리고 이미 있는 우편 키를 바꾸는 `POST keys`(토큰을 훔쳐 키를 바꿔치기하지 못하게).
 - 무차별 대입: IP+이메일 쌍마다 15분에 10회, 계정마다 50번 틀리면 잠금(원자적 카운터). scrypt는 동시에 3개까지(넘치면 10초 기다린 뒤 503).
-- 회원별 상한: 드라이브 200MB(모든 공간 합, 저장된 암호문 기준 — 원본의 약 4/3)·20000항목, 공간 파일 대기 200MB, 메시지 100MB, 참가하는 공간 50개, 지운 기록은 180일 뒤 정리.
+- 회원별 상한: 드라이브 항목 20000(올린 회원 기준), 공간 파일 대기 200MB, 메시지 100MB, 참가하는 공간 50개, 지운 기록은 180일 뒤 정리.
   공간 알림(`kind: system`)은 호스트만. 디스크 여유가 모자라면 쓰기를 거절(507). 드라이브 목록은 올린 회원 이메일(`by`, 서버 확인)을 함께 준다.
 
 2.9.3 우편함(대화 공유·에이전트 우편, 모두 Bearer). 서버는 공개키·비밀번호로 잠긴 개인키·암호문만 다룬다(종단간 암호화, `e2e.py`):
@@ -62,6 +62,6 @@ DB를 직접 고칠 때는 `sudo -u poschat-acct`로 연다(root로 열면 -wal�
 2.9.6 공유 드라이브: `GET rooms/<id>/drive?after=<seq>` → `{entries:[{entry, seq, meta, size, deleted}], more, used, cap}`(바뀐 순, 500개씩),
 `GET rooms/<id>/drive/<entry>` → `{seq, body}`, `POST rooms/<id>/drive {entry, base, meta[, body]}` → `{seq}`(body가 없으면 지우기,
 base가 지금 버전과 다르면 409 `{seq}`). entry는 공간 키로 만든 경로 HMAC, meta(경로·해시·고친 사람)와 body는 암호문. 버전(seq)은 서버 전체에서
-늘어나는 counters('drive'). 공간마다 300MB·20000항목, 서버 전체 2GB, 디스크 여유 1GB. 올리기 시간당 3000회, 읽기 6000회.
+늘어나는 counters('drive'). 드라이브 용량은 호스트 계정 기준으로 호스트가 연 모든 공간 합 200MB(누가 올렸든, 저장된 암호문 — 원본의 약 4/3), 공간마다 20000항목, 서버 전체 2GB, 디스크 여유 1GB. 올리기 시간당 3000회, 읽기 6000회.
 `rooms/feed`의 rooms에 `drive`(그 공간의 마지막 seq)가 있어 앱은 바뀐 때만 목록을 받는다. 공간을 닫으면 CASCADE로 지운다.
 nginx: POST map에 `drive`, rooms location 안의 중첩 location을 `~ ^/api/account/rooms/[A-Za-z0-9_-]+/(file|drive)$`(본문 15MB)로.
