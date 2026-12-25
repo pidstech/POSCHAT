@@ -202,7 +202,7 @@ class RoomServerTests(unittest.TestCase):
             with self.assertRaises(acc.ApiError) as e:
                 self.acc.drive_put(a, rid, bad)
             self.assertEqual(e.exception.status, 400)
-        with patch.object(acc, "ROOM_DRIVE_BYTES", 150 + 2 * len(SEALED)):      # 2.9.7: meta도 센다
+        with patch.object(acc, "HOST_DRIVE_BYTES", 150 + 2 * len(SEALED)):      # 2.9.7: meta도 센다
             self.acc.drive_put(a, rid, {"entry": e2, "base": 0, "meta": SEALED, "body": "z" * 100})
             with self.assertRaises(acc.ApiError) as e:
                 self.acc.drive_put(a, rid, {"entry": "c" * 43, "base": 0, "meta": SEALED, "body": "z" * 100})
@@ -221,7 +221,7 @@ class RoomServerTests(unittest.TestCase):
             with self.assertRaises(acc.ApiError) as e:
                 self.acc.drive_put(a, rid, {"entry": "f" * 43, "base": 0, "meta": SEALED})
             self.assertEqual(e.exception.status, 413)
-        with patch.object(acc, "USER_DRIVE_BYTES", 10):                    # 2.9.7: 회원별 상한(모든 공간 합)
+        with patch.object(acc, "HOST_DRIVE_BYTES", 10):                    # 참가자가 올려도 호스트 몫으로 센다
             with self.assertRaises(acc.ApiError) as e:
                 self.acc.drive_put(b, rid, {"entry": "g" * 43, "base": 0, "meta": SEALED, "body": "z" * 100})
             self.assertEqual(e.exception.status, 413)
@@ -232,11 +232,13 @@ class RoomServerTests(unittest.TestCase):
         self.acc.room_close(a, rid)                                        # 공간을 닫으면 드라이브도 지운다
         self.assertEqual(self.store.q("SELECT COUNT(*) AS n FROM room_drive")[0]["n"], 0)
 
-    def test_drive_member_limit(self):
-        """회원별 드라이브 상한: 모든 공간을 합쳐 200MB. 내 파일은 차이만, 남의 파일을 바꾸면 전체를 센다."""
-        self.assertEqual(acc.USER_DRIVE_BYTES, 200 * 1024 * 1024)
+    def test_drive_host_limit(self):
+        """드라이브 용량은 호스트 계정 기준: 호스트가 연 모든 공간을 합쳐 200MB(누가 올렸든). 바꾸기는 차이만 센다."""
+        self.assertEqual(acc.HOST_DRIVE_BYTES, 200 * 1024 * 1024)
+        self.assertFalse(hasattr(acc, "ROOM_DRIVE_BYTES") or hasattr(acc, "USER_DRIVE_BYTES"))
         a, b = self.member("a@example.com"), self.member("b@example.com")
         r1, r2 = self.room(a), self.room(a, "room-id-2222222222")
+        rb = self.room(b, "room-id-3333333333")
         self.acc.room_invite(a, r1, {"email": "b@example.com", "wrapped": SEALED})
 
         def put(who, rid, name, base, n):
@@ -249,19 +251,24 @@ class RoomServerTests(unittest.TestCase):
             with self.assertRaises(acc.ApiError) as e:
                 put(*args)
             self.assertEqual(e.exception.status, 413)
-            self.assertIn("회원 한도", e.exception.message)
-        with patch.object(acc, "USER_DRIVE_BYTES", 1000):
+            self.assertIn("호스트 계정 기준", e.exception.message)
+            return e.exception.message
+        with patch.object(acc, "HOST_DRIVE_BYTES", 1000):
             s1 = put(a, r1, "a", 0, 500)
             put(a, r2, "b", 0, 400)
-            refused(a, r2, "c", 0, 101)                    # 모든 공간을 합쳐 센다
-            s1 = put(a, r1, "a", s1, 600)                  # 내 파일 바꾸기는 차이만 센다(900 → 1000)
+            self.assertIn("내가 연 공간들", refused(a, r2, "c", 0, 101))     # 호스트가 연 모든 공간을 합쳐 센다
+            self.assertIn("호스트가 연 공간들", refused(b, r1, "c", 0, 101))  # 참가자가 올려도 호스트 몫
+            put(b, rb, "c", 0, 1000)                       # 참가자 자신이 연 공간은 그 사람 몫으로 따로
+            s1 = put(a, r1, "a", s1, 600)                  # 바꾸기는 차이만 센다(900 → 1000)
             refused(a, r1, "a", s1, 601)
-            sb = put(b, r1, "d", 0, 500)                   # 다른 회원의 한도는 따로
-            refused(a, r1, "d", sb, 500)                   # 남의 파일을 같은 크기로 바꿔도 내 몫으로 센다
-            put(a, r1, "d", sb, 0)                         # 가득 차도 지우기는 된다
-        with patch.object(acc, "USER_DRIVE_BYTES", 100):   # 상한을 내려도 있던 파일은 남고, 더 올리지만 못 한다
-            refused(a, r2, "e", 0, 100)
-            self.assertEqual(self.acc.drive_get(a, r1, "a" * 43)[1]["seq"], s1)
+            refused(b, r1, "a", s1, 601)
+            s1 = put(b, r1, "a", s1, 600)                  # 남의 파일을 같은 크기로 바꾸는 것은 된다(합계 그대로)
+            put(b, r1, "a", s1, 0)                         # 지우기는 된다
+            l = self.acc.drive_list(b, r1, 0)[1]
+            self.assertEqual((l["used"], l["cap"]), (400 + len(SEALED), 1000))   # 목록의 사용량도 호스트 합계
+        with patch.object(acc, "HOST_DRIVE_BYTES", 100):   # 상한을 내려도 있던 파일은 남고, 더 올리지만 못 한다
+            refused(a, r1, "e", 0, 100)
+            self.assertEqual(self.acc.drive_get(a, r2, "b" * 43)[1]["body"], "x" * (400 - len(SEALED)))
 
     def test_http_routes(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), acc.make_handler(self.acc))
@@ -943,7 +950,7 @@ class RoomFlowTests(unittest.TestCase):
         self.assertEqual(listed["big.bin"]["status"], "error")
         self.assertIn("공유하지 않았습니다", listed["big.bin"]["reason"])
         (a_dir / "big.bin").unlink()
-        with patch.object(acc, "ROOM_DRIVE_BYTES", 10):      # 드라이브가 가득 찼다
+        with patch.object(acc, "HOST_DRIVE_BYTES", 10):      # 드라이브가 가득 찼다
             (a_dir / "more.txt").write_text("y" * 100, encoding="utf-8")
             hub.sync()
             listed = {f["path"]: f for f in self.bridge.room_drive(host_thread)["files"]}

@@ -194,7 +194,7 @@ function driveRender() {
     h("span", {}, `파일 ${files.length}개`),
     pending ? h("span", { class: "drive-badge" }, `⏳ 올리는 중 ${pending}`) : h("span", { class: "drive-ok" }, "✓ 모두와 같음"),
     errors ? h("span", { class: "drive-badge warn", title: "파일에 마우스를 올리면 까닭이 보입니다" }, `⚠ 공유 안 됨 ${errors}`) : null,
-    data.cap ? h("span", { class: "drive-usage", title: "서버의 공유 드라이브 사용량(암호화된 크기)" },
+    data.cap ? h("span", { class: "drive-usage", title: "공유 드라이브 사용량 — 호스트 계정 기준, 호스트가 연 모든 공간 합(암호화된 크기)" },
       `${fmtSize(data.used || 0)} / ${fmtSize(data.cap)}`) : null,
   ].filter(Boolean));
 }

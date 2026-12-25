@@ -74,12 +74,14 @@ ROOM_ONLINE_SECONDS = 40
 # 항목 id는 공간 키로 만든 경로의 HMAC이라 서버는 이름을 모른다. 지운 파일은 내용 없이 기록만 남긴다(늦게 온 기기도 지운 것을 안다)
 ROOM_DRIVE_RE = re.compile(r"^rooms/([A-Za-z0-9_-]{12,32})/drive(?:/([A-Za-z0-9_-]{16,64}))?$")
 ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-ROOM_DRIVE_BYTES = 300 * 1024 * 1024       # 공간마다(지금 있는 파일들의 암호문 합계)
+# 용량은 호스트 계정 기준: 한 회원이 연 모든 공간의 드라이브를 합쳐 이만큼(누가 올렸든, 저장된 암호문 — 원본의 약 4/3)
+HOST_DRIVE_BYTES = 200 * 1024 * 1024
+HOST_DRIVE_USED = ("SELECT COALESCE(SUM(d.size),0) FROM room_drive d JOIN rooms r ON r.id=d.room "
+                   "WHERE r.host=(SELECT host FROM rooms WHERE id=?)")   # 이 공간 호스트가 연 모든 공간의 합계
 ROOM_DRIVE_TOTAL = 2 * 1024 * 1024 * 1024  # 서버 전체
 ROOM_DRIVE_ENTRIES = 20000                 # 공간마다 항목(지운 기록 포함)
 DRIVE_PAGE = 500
 # 2.9.7 보안: 한 회원이 서버 전체 상한을 혼자 채우지 못하게 회원별 상한을 둔다
-USER_DRIVE_BYTES = 200 * 1024 * 1024       # 한 회원이 올린 공유 드라이브 파일(모든 공간 합, 저장된 암호문 — 원본의 약 4/3)
 USER_DRIVE_ENTRIES = 20000
 USER_FILE_BYTES = 200 * 1024 * 1024        # 한 회원이 보내 아직 받지 않은 공간 파일
 USER_MSG_BYTES = 100 * 1024 * 1024         # 한 회원이 보낸 공간 메시지(보관 중인 것)
@@ -685,10 +687,10 @@ def _room_methods(cls):
         rows = self.store.q("SELECT d.entry, d.seq, d.meta, d.size, d.body IS NULL AS deleted, COALESCE(u.email, '') AS by_email "
                             "FROM room_drive d LEFT JOIN users u ON u.id=d.by_user WHERE d.room=? AND d.seq > ? "
                             "ORDER BY d.seq LIMIT ?", (room_id, after, DRIVE_PAGE + 1))
-        used = self.store.q("SELECT COALESCE(SUM(size),0) AS n FROM room_drive WHERE room=?", (room_id,))[0]["n"]
+        used = self.store.q(HOST_DRIVE_USED, (room_id,))[0][0]
         return 200, {"entries": [{"entry": r["entry"], "seq": r["seq"], "meta": r["meta"], "size": r["size"],
                                   "deleted": bool(r["deleted"]), "by": r["by_email"]} for r in rows[:DRIVE_PAGE]],
-                     "more": len(rows) > DRIVE_PAGE, "used": used, "cap": ROOM_DRIVE_BYTES}
+                     "more": len(rows) > DRIVE_PAGE, "used": used, "cap": HOST_DRIVE_BYTES}
 
     def drive_get(self, token, room_id, entry):
         user = self.authed(token)
@@ -703,7 +705,7 @@ def _room_methods(cls):
         """파일 하나를 올리거나(body) 지운다(body 없음). base는 올리는 쪽이 알던 버전 — 그 사이 다른 사람이 바꿨으면 409."""
         user = self.authed(token)
         self.limits.hit("room_drive", f"u{user['id']}")
-        self._room(user, room_id)
+        room = self._room(user, room_id)
         entry, base = body.get("entry"), body.get("base")
         if not isinstance(entry, str) or not ENTRY_RE.match(entry) or not isinstance(base, int) or isinstance(base, bool) or base < 0:
             raise ApiError(400, "잘못된 요청입니다.")
@@ -729,17 +731,13 @@ def _room_methods(cls):
                     raise ApiError(413, f"공유 드라이브의 파일이 너무 많습니다({ROOM_DRIVE_ENTRIES:,}개까지).")
                 if con.execute("SELECT COUNT(*) FROM room_drive WHERE by_user=?", (user["id"],)).fetchone()[0] >= USER_DRIVE_ENTRIES:
                     raise ApiError(413, "내가 올린 공유 드라이브 항목이 너무 많습니다.")
-            # 회원별 상한: 내 파일을 바꾸면 차이만, 남의 파일을 바꾸면 그 파일이 내 것이 되므로 전체를 센다. 지우기는 막지 않는다
-            grow = size - (old if row and row["by_user"] == user["id"] else 0)
-            if grow > 0 and (data is not None or size > old):
-                mine = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive WHERE by_user=?", (user["id"],)).fetchone()[0]
-                if mine + grow > USER_DRIVE_BYTES:
-                    raise ApiError(413, f"내가 올린 공유 드라이브 파일이 회원 한도를 넘습니다(모든 공간 합 {USER_DRIVE_BYTES // 1024 // 1024}MB). "
-                                        "내가 올린 파일 중 필요 없는 것을 지우세요.")
+            # 용량은 호스트 계정 기준(호스트가 연 모든 공간 합). 바꾸기는 차이만 세고, 지우기·줄이기는 막지 않는다
             if size > old:
-                used = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive WHERE room=?", (room_id,)).fetchone()[0]
-                if used - old + size > ROOM_DRIVE_BYTES:
-                    raise ApiError(413, f"공유 드라이브가 가득 찼습니다(공간마다 {ROOM_DRIVE_BYTES // 1024 // 1024}MB). "
+                used = con.execute(HOST_DRIVE_USED, (room_id,)).fetchone()[0]
+                if used - old + size > HOST_DRIVE_BYTES:
+                    mb = HOST_DRIVE_BYTES // 1024 // 1024
+                    who = "내가 연 공간들" if room["host"] == user["id"] else "이 공간 호스트가 연 공간들"
+                    raise ApiError(413, f"공유 드라이브가 가득 찼습니다({who}을 합쳐 {mb}MB, 호스트 계정 기준). "
                                         "필요 없는 파일을 지우세요.")
                 total = con.execute("SELECT COALESCE(SUM(size),0) FROM room_drive").fetchone()[0]
                 if total - old + size > ROOM_DRIVE_TOTAL:
