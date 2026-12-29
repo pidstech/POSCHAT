@@ -60,7 +60,7 @@ jobs:
           python -m pip install -r requirements.txt
           python tools/license_check.py deps --out dependency-licenses.md
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dependency-licenses
           path: dependency-licenses.md
@@ -107,7 +107,7 @@ jobs:
           POSTECH_UI_SHOTS: ${{ runner.temp }}/ui-shots
         run: python -m unittest discover -s tests -p "test_*ui*.py" -v
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
           name: ui-screenshots
@@ -231,7 +231,7 @@ jobs:
           if (-not $report.Contains("distribution: store")) { Write-Error "Store판이 Store 모드로 실행되지 않습니다."; exit 1 }
           if (Test-Path (Join-Path $env:RUNNER_TEMP "PostechChat-install\_internal\distribution.txt")) { Write-Error "GitHub판에 distribution.txt가 들어갔습니다."; exit 1 }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: POSCHAT-Setup
           path: |
@@ -266,7 +266,7 @@ jobs:
         timeout-minutes: 3
         run: python tests/browser_spike.py browser-spike-legacy.json --legacy-push
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
           name: browser-spike-${{ matrix.os }}
@@ -317,7 +317,7 @@ jobs:
           python tools/license_check.py package --python-licenses "$mnt"
           hdiutil detach "$mnt"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: POSCHAT-mac
           path: release/POSCHAT-mac.dmg
@@ -396,7 +396,7 @@ jobs:
           test "${status:-0}" = 0
           python -c "import json, sys; r = json.load(open(sys.argv[1])); assert r['ok'] and r['api'] == 'object', r" "$RUNNER_TEMP/window.json"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: POSCHAT-linux
           path: release/POSCHAT-linux-x86_64.AppImage
